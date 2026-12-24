@@ -16,11 +16,13 @@ from Neovim, into real herdr panes.
 - **Payload**: `path:line[:col-col]` reference + exact selection in a fence +
   unsaved-buffer note + `repo @ branch`; preview float before submit
   (`<CR>`/`y` send, `e` edit message, `q` cancel).
-- **Live watch**: buffers auto-reload while agents edit (500ms mtime poll,
-  atomic-write safe); changed lines highlighted via `vim.diff`, `+a -r`
-  notifications, gitsigns refresh; `:HerdrChanges` streams a live change feed
-  (`<CR>` jumps to the first changed line). Unsaved buffers are never
-  clobbered — conflicts are flagged instead.
+- **Live watch**: buffers auto-reload while agents edit — one libuv `fs_event`
+  per directory (gitsigns/live-autoread pattern), stat-fingerprint filtered,
+  debounced, atomic-write/rename safe, with mtime-poll fallback. Changed lines
+  highlighted via `vim.diff`, `+a -r` notifications, gitsigns refresh;
+  `:HerdrChanges` streams a live change feed (`<CR>` jumps, `d` diffs).
+  `:HerdrDiff` opens a native side-by-side review of everything agents changed
+  since your last save. Unsaved buffers are never clobbered — conflicts flagged.
 
 Agents run in herdr panes, not inside Neovim terminals, so herdr keeps full
 lifecycle visibility. Pure Lua, no dependencies; refuses to act outside
@@ -34,7 +36,8 @@ local inside_herdr = vim.env.HERDR_ENV == "1"
   dir = "~/WorkSpace/herdr-ask.nvim",
   name = "herdr-ask.nvim",
   cond = inside_herdr, -- outside herdr, avante.nvim owns <leader>a
-  cmd = { "HerdrAsk", "HerdrAskNew" },
+  event = "VeryLazy",
+  cmd = { "HerdrAsk", "HerdrAskNew", "HerdrChanges", "HerdrDiff" },
   keys = {
     { "<leader>aa", function() require("herdr-ask").ask() end, mode = "n" },
     { "<leader>aa", function() require("herdr-ask").ask({ visual = true }) end, mode = "x" },
@@ -61,13 +64,13 @@ same muscle memory works in both worlds.
 | `on_busy` | `"ask"` | no ready agent: `ask` \| `new` \| `queue` |
 | `on_foreign` | `"new"` | no agent in this project: `new` \| `ask` |
 | `wait_timeout` | `60000` | idle wait after `agent_not_ready` |
-| `watch` | `{enabled=true, interval=500, highlight_ms=10000, notify=true, feed_width=48}` | live file sync + change visibility |
+| `watch` | `{enabled=true, debounce_ms=150, interval=500, highlight_ms=10000, notify=true, feed_width=48}` | live file sync + change visibility + diff review |
 
 ## Tests
 
 ```sh
 nvim -l tests/run.lua    # headless unit tests (pure logic)
-nvim -l tests/watch.lua  # live watch integration (reload/highlight/conflict/feed)
+nvim -l tests/watch.lua  # live watch (fs_event reload/rename/diff-review/conflict/feed)
 # live end-to-end inside a herdr pane (creates real agent panes; close them after):
 nvim --headless -l tests/e2e.lua
 ```

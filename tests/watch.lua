@@ -1,6 +1,8 @@
 -- Live watch integration (headless): nvim -l tests/watch.lua
--- Exercises: baseline -> external write -> auto-reload + diff highlights +
--- notify + feed entry; modified buffer -> conflict (no clobber); feed render.
+-- Exercises the fs_event directory backend: baseline -> external write ->
+-- auto-reload + diff highlights + notify + feed; atomic rename detection;
+-- snapshot + native diff review; save resets snapshot; modified buffer ->
+-- conflict (no clobber); feed render.
 local root = vim.fn.getcwd()
 package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
 local watch = require("herdr-ask.watch")
@@ -16,17 +18,20 @@ local function check(name, ok, detail)
 end
 
 local tmp = vim.fn.tempname() .. ".lua"
-vim.fn.writefile({ "line one", "line two", "line three" }, tmp)
+local original = { "line one", "line two", "line three" }
+vim.fn.writefile(original, tmp)
 vim.cmd.edit(tmp)
 local buf = vim.api.nvim_get_current_buf()
+local origin_tab = vim.api.nvim_get_current_tabpage()
 
 local notified = {}
 vim.notify = function(msg)
 	notified[#notified + 1] = msg
 end
 
-watch.setup({ interval = 150, highlight_ms = 5000, notify = true })
-vim.wait(500, function()
+watch.setup({ debounce_ms = 80, interval = 150, highlight_ms = 5000, notify = true })
+check("backend is fs_event", watch.backend() == "fs_event", tostring(watch.backend()))
+vim.wait(300, function()
 	return false
 end) -- let the baseline settle
 
@@ -43,13 +48,61 @@ local nsid = vim.api.nvim_get_namespaces()["herdr-ask-watch"]
 local marks = vim.api.nvim_buf_get_extmarks(buf, nsid, 0, -1, {})
 check("changed lines highlighted", #marks > 0)
 check("notify sent", #notified > 0, vim.inspect(notified))
+check("snapshot kept pre-agent content", vim.deep_equal(watch.snapshot(buf), original), vim.inspect(watch.snapshot(buf)))
 
--- 2) conflict: buffer modified locally, agent writes again -> no clobber
-vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "local edit", "line TWO changed", "line three", "line four" })
-vim.wait(300, function()
+-- 2) atomic write (write-temp + rename): directory watcher must still catch it
+local tmp2 = tmp .. ".new"
+vim.fn.writefile({ "line one", "line TWO changed", "line three", "line four", "line FIVE via rename" }, tmp2)
+os.rename(tmp2, tmp)
+local ok_rename = vim.wait(5000, function()
+	return #vim.api.nvim_buf_get_lines(buf, 0, -1, false) == 5
+end, 50)
+check("atomic rename detected + reloaded", ok_rename)
+
+-- 3) native diff review of the accumulated agent changes
+watch.review(buf)
+local review_tab = vim.api.nvim_get_current_tabpage()
+check("review opens a new tab", review_tab ~= origin_tab)
+local wins = vim.api.nvim_tabpage_list_wins(review_tab)
+check("review has two diff windows", #wins == 2, tostring(#wins))
+local all_diff = true
+for _, w in ipairs(wins) do
+	if not vim.wo[w].diff then
+		all_diff = false
+	end
+end
+check("both windows in diff mode", all_diff)
+local oldbuf
+for _, w in ipairs(wins) do
+	local b = vim.api.nvim_win_get_buf(w)
+	if vim.api.nvim_buf_get_name(b):find("(before agent)", 1, true) then
+		oldbuf = b
+	end
+end
+check("snapshot pane present", oldbuf ~= nil)
+if oldbuf then
+	check("snapshot pane holds original", vim.deep_equal(vim.api.nvim_buf_get_lines(oldbuf, 0, -1, false), original))
+end
+-- q closes the review and returns to the origin tab
+vim.api.nvim_feedkeys("q", "mx", false)
+vim.wait(1000, function()
+	return vim.api.nvim_get_current_tabpage() == origin_tab
+end, 20)
+check("q closes review tab", vim.api.nvim_get_current_tabpage() == origin_tab)
+
+-- 4) saving takes ownership: review baseline resets
+vim.cmd("write")
+vim.wait(200, function()
 	return false
 end)
-vim.fn.writefile({ "agent edit", "line TWO changed", "line three", "line four" }, tmp)
+check("save clears snapshot", watch.snapshot(buf) == nil, vim.inspect(watch.snapshot(buf)))
+
+-- 5) conflict: buffer modified locally, agent writes again -> no clobber
+vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "local edit", "x", "y", "z", "w" })
+vim.wait(200, function()
+	return false
+end)
+vim.fn.writefile({ "agent edit", "x", "y", "z", "w" }, tmp)
 local ok2 = vim.wait(5000, function()
 	for _, c in ipairs(watch.changes()) do
 		if c.conflict then
@@ -61,7 +114,7 @@ end, 50)
 check("conflict recorded", ok2)
 check("modified buffer not clobbered", vim.api.nvim_buf_get_lines(buf, 0, -1, false)[1] == "local edit")
 
--- 3) feed renders entries
+-- 6) feed renders entries
 watch.toggle_feed()
 local fbuf
 for _, b in ipairs(vim.api.nvim_list_bufs()) do

@@ -16,6 +16,11 @@ vim.api.nvim_create_user_command("HerdrChanges", function()
 	require("herdr-ask.watch").toggle_feed()
 end, { desc = "Toggle the live feed of external (agent) file changes" })
 
+vim.api.nvim_create_user_command("HerdrDiff", function(o)
+	local buf = o.args ~= "" and vim.fn.bufnr(o.args) or nil
+	require("herdr-ask.watch").review(buf ~= -1 and buf or nil)
+end, { nargs = "?", complete = "file", desc = "Review agent changes to a file as a native diff" })
+
 vim.api.nvim_create_user_command("HerdrAskNew", function(o)
 	require("herdr-ask").ask({
 		new = true,

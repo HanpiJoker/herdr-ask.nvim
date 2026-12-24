@@ -1,40 +1,49 @@
 -- Live file watch: while herdr agents edit files on disk, keep nvim buffers in
 -- sync and make the changes visible.
 --
--- Detection: poll mtimes of loaded file buffers (robust against atomic
--- writes/renames, unlike fs_event on a replaced inode). Unmodified buffers
--- reload automatically; modified buffers are never clobbered — a conflict
--- entry is recorded instead.
+-- Detection (patterns from gitsigns.nvim's repo watcher and live-autoread.nvim):
+-- one libuv fs_event per *directory* of loaded file buffers — the directory
+-- inode is stable across atomic writes (write-temp + rename), so no watcher
+-- restarts are needed. Events are filtered by a stat fingerprint (ino, size,
+-- mtime; atime excluded so mere reads never trigger), trailing-debounced, and
+-- handled on the main loop via vim.schedule. If fs_event fails (inotify
+-- limits, network fs), fall back to mtime polling. Unmodified buffers reload
+-- automatically; modified buffers are never clobbered — a conflict entry is
+-- recorded instead.
 --
 -- Visibility: vim.diff between pre/post-reload contents highlights changed
 -- lines (add/change/delete), a notification summarizes +a -r, gitsigns is
--- refreshed, and a live feed (:HerdrChanges) streams every external change;
--- <CR> jumps to the first changed line.
+-- refreshed, and a live feed (:HerdrChanges) streams every external change.
+-- The pre-agent snapshot of each touched buffer is kept, so :HerdrDiff opens
+-- a native side-by-side diff review (claudecode.nvim style) of everything the
+-- agents changed since you last saved.
 local M = {}
 
 local ns = vim.api.nvim_create_namespace("herdr-ask-watch")
 local unpack = table.unpack or unpack
+local uv = vim.uv
 
 local state = {
-	timer = nil,
-	baseline = {}, -- buf -> { sec, nsec, size }
-	snapshots = {}, -- buf -> lines (pre-reload)
+	backend = nil, -- "fs_event" | "fs_poll"
+	handles = {}, -- dir -> fs_event handle
+	timer = nil, -- debounce one-shot (fs_event) or poll timer (fs_poll)
+	baseline = {}, -- buf -> fingerprint string | false (false = absent)
+	snapshots = {}, -- buf -> lines before the first external change since last save
 	changes = {}, -- newest first: { path, buf, time, added, removed, first_line, conflict }
 	feed = { buf = nil, win = nil },
 	opts = nil,
 	group = nil,
 }
 
-local function stat_key(path)
-	local st = vim.uv.fs_stat(path)
+-- gitsigns-style fingerprint: everything but atime, so read-only access does
+-- not look like a change. ino catches atomic replacement even when size and
+-- mtime happen to match.
+local function fingerprint(path)
+	local st = uv.fs_stat(path)
 	if not st then
-		return nil
+		return false
 	end
-	return { st.mtime.sec, st.mtime.nsec, st.size }
-end
-
-local function same_key(a, b)
-	return a and b and a[1] == b[1] and a[2] == b[2] and a[3] == b[3]
+	return table.concat({ st.type, st.ino, st.size, st.mtime.sec, st.mtime.nsec }, ":")
 end
 
 local function watched_buffers()
@@ -97,7 +106,7 @@ local function feed_redraw()
 	if not (f.buf and vim.api.nvim_buf_is_valid(f.buf)) then
 		return
 	end
-	local lines = { "Herdr changes (live) — <CR> open · q close", "" }
+	local lines = { "Herdr changes (live) — <CR> open · d diff · q close", "" }
 	for _, c in ipairs(state.changes) do
 		if c.conflict then
 			lines[#lines + 1] = string.format("%s  ⚠ conflict  %s", c.time, c.display)
@@ -135,7 +144,7 @@ end
 local function on_external_change(buf, path, deleted)
 	local old = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 	if vim.bo[buf].modified then
-		state.baseline[buf] = stat_key(path)
+		state.baseline[buf] = fingerprint(path)
 		record({
 			path = path,
 			buf = buf,
@@ -144,14 +153,19 @@ local function on_external_change(buf, path, deleted)
 		})
 		return
 	end
+	-- Keep the pre-agent snapshot for :HerdrDiff review; the first external
+	-- change since the last save defines the review baseline.
+	if state.snapshots[buf] == nil then
+		state.snapshots[buf] = old
+	end
 	if deleted then
-		state.baseline[buf] = nil
+		state.baseline[buf] = false
 		record({ path = path, buf = buf, time = os.date("%H:%M:%S"), added = 0, removed = #old, first_line = 1 })
 		return
 	end
 	-- Reload, then diff pre/post contents.
 	vim.cmd("checktime " .. buf)
-	state.baseline[buf] = stat_key(path)
+	state.baseline[buf] = fingerprint(path)
 	local new = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 	local hunks = M.diff_hunks(old, new)
 	local added, removed, first = 0, 0, nil
@@ -176,14 +190,120 @@ local function on_external_change(buf, path, deleted)
 	})
 end
 
-local function tick()
+-- Compare fingerprints of all watched buffers; first sight only baselines.
+local function check_all()
 	for _, b in ipairs(watched_buffers()) do
-		local key = stat_key(b.path)
+		local fp = fingerprint(b.path)
 		local base = state.baseline[b.buf]
-		if not base then
-			state.baseline[b.buf] = key -- first sight: baseline only
-		elseif not same_key(base, key) then
-			on_external_change(b.buf, b.path, key == nil)
+		if base == nil then
+			state.baseline[b.buf] = fp
+		elseif base ~= fp then
+			on_external_change(b.buf, b.path, fp == false)
+		end
+	end
+end
+
+local function close_timer()
+	if state.timer then
+		state.timer:stop()
+		state.timer:close()
+		state.timer = nil
+	end
+end
+
+local function close_handles()
+	for dir, h in pairs(state.handles) do
+		pcall(function()
+			h:stop()
+			h:close()
+		end)
+		state.handles[dir] = nil
+	end
+end
+
+-- fs_poll fallback (gitsigns does the same when fs_event is unavailable).
+local function fallback_to_poll(err)
+	if state.backend == "fs_poll" then
+		return
+	end
+	state.backend = "fs_poll"
+	close_handles()
+	close_timer()
+	state.timer = uv.new_timer()
+	state.timer:start(state.opts.interval, state.opts.interval, vim.schedule_wrap(check_all))
+	vim.schedule(function()
+		vim.notify("herdr-ask: fs_event unavailable (" .. tostring(err) .. "); watching via poll", vim.log.levels.WARN)
+	end)
+end
+
+-- Trailing debounce: bursts of events (agent writing many files) collapse
+-- into one check shortly after the burst settles.
+local function schedule_check()
+	if state.backend ~= "fs_event" then
+		return
+	end
+	close_timer()
+	state.timer = uv.new_timer()
+	state.timer:start(state.opts.debounce_ms, 0, vim.schedule_wrap(function()
+		close_timer()
+		check_all()
+	end))
+end
+
+local function start_dir(dir)
+	local h = uv.new_fs_event()
+	if not h then
+		fallback_to_poll("new_fs_event failed")
+		return
+	end
+	state.handles[dir] = h
+	local ok, err = pcall(function()
+		h:start(dir, {}, function(werr)
+			if werr then
+				vim.schedule(function()
+					if state.handles[dir] == h then
+						fallback_to_poll(werr)
+					end
+				end)
+				return
+			end
+			vim.schedule(schedule_check)
+		end)
+	end)
+	if not ok then
+		state.handles[dir] = nil
+		pcall(function()
+			h:close()
+		end)
+		fallback_to_poll(err)
+	end
+end
+
+-- Reconcile directory watchers with the current set of loaded file buffers.
+local function sync_watches()
+	if state.backend ~= "fs_event" then
+		return
+	end
+	local want = {}
+	for _, b in ipairs(watched_buffers()) do
+		want[vim.fs.dirname(b.path)] = true
+	end
+	for dir in pairs(state.handles) do
+		if not want[dir] then
+			local h = state.handles[dir]
+			pcall(function()
+				h:stop()
+				h:close()
+			end)
+			state.handles[dir] = nil
+		end
+	end
+	for dir in pairs(want) do
+		if not state.handles[dir] then
+			start_dir(dir)
+			if state.backend ~= "fs_event" then
+				return
+			end
 		end
 	end
 end
@@ -204,9 +324,12 @@ function M.toggle_feed()
 		vim.keymap.set("n", "q", function()
 			M.toggle_feed()
 		end, { buffer = f.buf })
-		vim.keymap.set("n", "<CR>", function()
+		local function entry_under_cursor()
 			local row = vim.api.nvim_win_get_cursor(0)[1]
-			local c = state.changes[row - 2] -- header + blank line
+			return state.changes[row - 2] -- header + blank line
+		end
+		vim.keymap.set("n", "<CR>", function()
+			local c = entry_under_cursor()
 			if not c then
 				return
 			end
@@ -217,6 +340,12 @@ function M.toggle_feed()
 				pcall(vim.api.nvim_win_set_cursor, 0, { c.first_line, 0 })
 			end
 		end, { buffer = f.buf })
+		vim.keymap.set("n", "d", function()
+			local c = entry_under_cursor()
+			if c then
+				M.review(c.buf)
+			end
+		end, { buffer = f.buf })
 	end
 	f.win = vim.api.nvim_open_win(f.buf, true, { split = "left", width = state.opts.feed_width })
 	vim.wo[f.win].number = false
@@ -225,27 +354,82 @@ function M.toggle_feed()
 	feed_redraw()
 end
 
+-- Native diff review (claudecode.nvim style): pre-agent snapshot vs the live
+-- file, side by side in a new tab. q closes the review tab.
+function M.review(buf)
+	buf = buf or vim.api.nvim_get_current_buf()
+	if not vim.api.nvim_buf_is_valid(buf) then
+		return
+	end
+	local path = vim.api.nvim_buf_get_name(buf)
+	local snap = state.snapshots[buf]
+	if not snap then
+		vim.notify("herdr-ask: no agent changes recorded for " .. vim.fn.fnamemodify(path, ":~:."))
+		return
+	end
+	local origin_tab = vim.api.nvim_get_current_tabpage()
+	local old = vim.api.nvim_create_buf(false, true)
+	vim.bo[old].buftype = "nofile"
+	vim.bo[old].bufhidden = "wipe"
+	vim.bo[old].swapfile = false
+	vim.api.nvim_buf_set_name(old, path .. " (before agent)")
+	vim.api.nvim_buf_set_lines(old, 0, -1, false, snap)
+	vim.bo[old].modifiable = false
+	vim.bo[old].filetype = vim.bo[buf].filetype
+	vim.cmd("tabnew")
+	local review_tab = vim.api.nvim_get_current_tabpage()
+	vim.api.nvim_win_set_buf(0, old)
+	vim.cmd("diffthis")
+	vim.cmd("rightbelow vsplit")
+	vim.api.nvim_win_set_buf(0, buf)
+	vim.cmd("diffthis")
+	for _, b in ipairs({ old, buf }) do
+		vim.keymap.set("n", "q", function()
+			if vim.api.nvim_tabpage_is_valid(review_tab) then
+				vim.api.nvim_set_current_tabpage(review_tab)
+				vim.cmd("tabclose")
+			end
+			if vim.api.nvim_tabpage_is_valid(origin_tab) then
+				vim.api.nvim_set_current_tabpage(origin_tab)
+			end
+		end, { buffer = b })
+	end
+	vim.notify("herdr-ask: reviewing agent changes — ]c/[c hunks · q close")
+end
+
 function M.setup(opts)
 	M.stop()
 	state.opts = vim.tbl_deep_extend("force", {
-		interval = 500,
+		debounce_ms = 150, -- trailing debounce for fs_event bursts
+		interval = 500, -- fs_poll fallback interval (ms)
 		highlight_ms = 10000,
 		notify = true,
 		feed_width = 48,
 	}, opts or {})
+	state.backend = "fs_event"
 	vim.o.autoread = true
 	state.group = vim.api.nvim_create_augroup("HerdrAskWatch", { clear = true })
-	-- Our own writes must not look external.
+	-- Our own writes must not look external; saving also resets the review
+	-- baseline (you have taken ownership of the current content).
 	vim.api.nvim_create_autocmd("BufWritePost", {
 		group = state.group,
 		callback = function(ev)
-			state.baseline[ev.buf] = stat_key(vim.api.nvim_buf_get_name(ev.buf))
+			state.baseline[ev.buf] = fingerprint(vim.api.nvim_buf_get_name(ev.buf))
+			state.snapshots[ev.buf] = nil
 		end,
 	})
-	vim.api.nvim_create_autocmd("BufDelete", {
+	vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile" }, {
+		group = state.group,
+		callback = function()
+			sync_watches()
+		end,
+	})
+	vim.api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, {
 		group = state.group,
 		callback = function(ev)
 			state.baseline[ev.buf] = nil
+			state.snapshots[ev.buf] = nil
+			sync_watches()
 		end,
 	})
 	vim.api.nvim_create_autocmd("VimLeavePre", {
@@ -254,21 +438,27 @@ function M.setup(opts)
 			M.stop()
 		end,
 	})
-	state.timer = vim.uv.new_timer()
-	state.timer:start(state.opts.interval, state.opts.interval, vim.schedule_wrap(tick))
+	sync_watches()
+	check_all() -- baseline buffers already loaded before setup
 end
 
 function M.stop()
-	if state.timer then
-		state.timer:stop()
-		state.timer:close()
-		state.timer = nil
-	end
+	close_handles()
+	close_timer()
+	state.backend = nil
 end
 
 -- Introspection for tests/statusline.
 function M.changes()
 	return state.changes
+end
+
+function M.backend()
+	return state.backend
+end
+
+function M.snapshot(buf)
+	return state.snapshots[buf or vim.api.nvim_get_current_buf()]
 end
 
 return M

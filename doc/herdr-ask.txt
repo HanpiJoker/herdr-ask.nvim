@@ -45,7 +45,8 @@ lazy.nvim (gate on herdr so avante.nvim can own <leader>a outside herdr): >lua
       dir = "~/WorkSpace/herdr-ask.nvim",
       name = "herdr-ask.nvim",
       cond = inside_herdr,
-      cmd = { "HerdrAsk", "HerdrAskNew" },
+      event = "VeryLazy",
+      cmd = { "HerdrAsk", "HerdrAskNew", "HerdrChanges", "HerdrDiff" },
       keys = {
         { "<leader>aa", function() require("herdr-ask").ask() end, mode = "n" },
         { "<leader>aa", function() require("herdr-ask").ask({ visual = true }) end, mode = "x" },
@@ -58,20 +59,31 @@ lazy.nvim (gate on herdr so avante.nvim can own <leader>a outside herdr): >lua
 LIVE FILE WATCH                                        *herdr-ask-watch*
 
 While agents edit files on disk, nvim stays in sync and the changes are
-visible (enabled by default, `opts.watch`):
+visible (enabled by default, `opts.watch`). Detection follows the patterns of
+gitsigns.nvim's repo watcher and live-autoread.nvim:
 
-- Loaded file buffers are polled (500ms) and reloaded automatically when the
-  file changes — including atomic writes/renames. A buffer with unsaved edits
-  is never clobbered: a conflict entry is recorded and warned instead.
+- One libuv |fs_event| watcher per *directory* of loaded file buffers. The
+  directory inode is stable across atomic writes (write-temp + rename), so no
+  watcher restarts are needed. Events are filtered by a stat fingerprint
+  (ino/size/mtime; atime excluded so mere reads never trigger), trailing-
+  debounced (`debounce_ms`), and handled on the main loop. If fs_event is
+  unavailable (inotify limits, network fs) it falls back to mtime polling
+  (`interval`). Unmodified buffers reload automatically; a buffer with unsaved
+  edits is never clobbered — a conflict entry is recorded and warned instead.
 - On each reload the pre/post contents are diffed: added/changed/deleted lines
   are highlighted (DiffAdd/DiffChange/DiffDelete, fading after 10s), a
   notification summarizes `+a -r path`, and gitsigns is refreshed.
 - |:HerdrChanges| (mapped to <leader>hw in the reference setup) toggles a live
   sidebar streaming every external change (time, +a -r, path; conflicts marked
-  ⚠). <CR> opens the file at the first changed line, q closes.
+  ⚠). <CR> opens the file at the first changed line, d opens a diff review,
+  q closes.
+- The pre-agent snapshot of each touched buffer is kept until you save, so
+  |:HerdrDiff| opens a native side-by-side diff (claudecode.nvim style) of
+  everything the agents changed since your last save: ]c/[c to move between
+  hunks, q to close the review tab.
 
-For hunk-level review use gitsigns (]c/[c navigation, preview); for full
-agent-diff review/staging/commit see herdr-gitview.
+For hunk-level git review use gitsigns (]c/[c navigation, preview); for full
+agent-diff staging/commit see herdr-gitview.
 
 COMMANDS                                                 *herdr-ask-commands*
 
@@ -80,6 +92,8 @@ COMMANDS                                                 *herdr-ask-commands*
                         a new one when the workspace has none.
 :HerdrAskNew [kind]     Always launch a new agent (default kind from opts.kind).
 :HerdrChanges           Toggle the live external-change feed.
+:HerdrDiff [file]       Native diff review of agent changes to the current
+                        buffer (or [file]) since your last save.
 
 LUA API                                                     *herdr-ask-api*
 
@@ -105,7 +119,8 @@ CONFIG                                                   *herdr-ask-config*
       wait_timeout = 60000,  -- idle wait after agent_not_ready
       watch = {
         enabled = true,      -- live-sync buffers while agents edit
-        interval = 500,      -- mtime poll (ms)
+        debounce_ms = 150,   -- trailing debounce for fs_event bursts
+        interval = 500,      -- fs_poll fallback interval (ms)
         highlight_ms = 10000,-- changed-line highlight lifetime
         notify = true,       -- +a -r notification per change
         feed_width = 48,     -- :HerdrChanges sidebar width
@@ -123,6 +138,7 @@ NOTES                                                     *herdr-ask-notes*
   absolute path and appends a note telling the agent the file is outside its
   cwd; the preview warns about the different context.
 - New-agent panes are created unfocused; your cursor stays in Neovim.
-- Tests: `nvim -l tests/run.lua` from the plugin root.
+- Tests: `nvim -l tests/run.lua` (unit) and `nvim -l tests/watch.lua` (live
+  watch) from the plugin root; `nvim --headless -l tests/e2e.lua` inside herdr.
 
  vim:tw=78:ts=8:ft=help:norl:
