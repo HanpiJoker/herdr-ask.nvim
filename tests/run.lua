@@ -51,6 +51,19 @@ check("resolve lone same-tab agent", herdr.resolve({ agent("p1", "t9"), agent("p
 check("resolve ambiguous -> nil", herdr.resolve({ agent("p1", "t1"), agent("p2", "t1") }) == nil)
 check("resolve empty -> nil", herdr.resolve({}) == nil)
 
+-- ready filter: idle/done only; busy same-tab agent must not shadow a ready one
+local mixed = {
+	{ pane_id = "p1", status = "working", same_tab = true },
+	{ pane_id = "p2", status = "idle", same_tab = false },
+	{ pane_id = "p3", status = "blocked", same_tab = false },
+	{ pane_id = "p4", status = "done", same_tab = false },
+	{ pane_id = "p5", status = "unknown", same_tab = false },
+}
+local rd = herdr.ready(mixed)
+check("ready keeps idle/done only", #rd == 2 and rd[1].pane_id == "p2" and rd[2].pane_id == "p4", vim.inspect(rd))
+check("ready all busy -> empty", #herdr.ready({ { status = "working" }, { status = "blocked" } }) == 0)
+check("ready preferred over busy same-tab", herdr.resolve(herdr.ready({ mixed[1], mixed[2] })).pane_id == "p2")
+
 -- unique_name
 local list = { { name = "ask-1" }, { name = "other" }, { name = "ask-3" } }
 check("unique_name first free", herdr.unique_name(list, "ask") == "ask-2", herdr.unique_name(list, "ask"))

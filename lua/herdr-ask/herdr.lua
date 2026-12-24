@@ -101,6 +101,15 @@ function M.resolve(list)
 	return nil
 end
 
+-- Agents ready for input: idle/done. working/blocked/unknown are busy —
+-- prompting them queues behind the current turn (or is refused), so targeting
+-- prefers ready agents to avoid delaying or derailing ongoing work.
+function M.ready(list)
+	return vim.tbl_filter(function(a)
+		return a.status == "idle" or a.status == "done"
+	end, list)
+end
+
 -- First free "<prefix>-<n>" among live agent names.
 function M.unique_name(agents, prefix)
 	local taken = {}

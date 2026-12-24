@@ -5,6 +5,9 @@ from Neovim, into real herdr panes.
 
 - **Resolve**: lone workspace agent → lone same-tab agent → `vim.ui.select`
   picker (semantics from [herdr-nvim](https://github.com/ChmaraX/herdr-nvim)).
+  Status-aware: only ready (idle/done) agents are auto-targeted; when all are
+  busy, `on_busy` picks the behavior — `ask` (default, queue-or-new picker),
+  `new` (launch), `queue` (send anyway; queues behind the current turn).
 - **Delegate**: no agent fits, or `:HerdrAskNew [kind]` → unfocused split in the
   file's git root → `herdr agent start` with a unique name → `herdr agent prompt`
   (flow from [herdr-context](https://github.com/makyinmars/herdr-context.nvim)).
@@ -48,6 +51,7 @@ same muscle memory works in both worlds.
 | `ratio` | `nil` | split ratio (herdr default) |
 | `cwd` | `"git_root"` | `git_root` \| `file_dir` \| `cwd` |
 | `confirm` | `true` | payload preview before submit |
+| `on_busy` | `"ask"` | no ready agent: `ask` \| `new` \| `queue` |
 | `wait_timeout` | `60000` | idle wait after `agent_not_ready` |
 
 ## Tests

@@ -16,6 +16,7 @@ local defaults = {
 	ratio = nil, -- split ratio (nil = herdr default)
 	cwd = "git_root", -- git_root | file_dir | cwd
 	confirm = true, -- preview the payload before submitting
+	on_busy = "ask", -- when no agent is ready: ask (picker) | new (launch) | queue (send anyway)
 	wait_timeout = 60000, -- wait for idle after agent_not_ready
 }
 
@@ -87,29 +88,58 @@ function M._route(opts, ctx, msg)
 		if not list then
 			return
 		end
-		local a = herdr.resolve(list)
-		if a then
-			M._confirm_send(opts, ctx, msg, a)
-		elseif #list == 0 then
+		if #list == 0 then
+			M._launch(opts, ctx, msg)
+			return
+		end
+		-- Prefer ready (idle/done) agents: prompting a busy one queues behind
+		-- its current turn and mixes topics into its session.
+		local ready = herdr.ready(list)
+		if #ready > 0 then
+			local a = herdr.resolve(ready)
+			if a then
+				M._confirm_send(opts, ctx, msg, a)
+			else
+				M._pick(opts, ctx, msg, ready, false)
+			end
+			return
+		end
+		-- Everyone busy: policy decides.
+		local policy = cfg().on_busy
+		if policy == "new" then
+			M._launch(opts, ctx, msg)
+		elseif policy == "queue" then
+			local a = herdr.resolve(list)
+			if a then
+				M._confirm_send(opts, ctx, msg, a)
+			else
+				M._pick(opts, ctx, msg, list, true)
+			end
+		else -- "ask": explicit choice, queue per agent or start new
+			M._pick(opts, ctx, msg, list, true)
+		end
+	end)
+end
+
+function M._pick(opts, ctx, msg, list, busy)
+	local items = vim.list_extend({}, list)
+	items[#items + 1] = { new = true }
+	ui.select(items, {
+		prompt = busy and "All agents busy — queue or start new?" or "Send to agent",
+		format_item = function(x)
+			if x.new then
+				return "➕ New agent…"
+			end
+			return (busy and "⏳ " or "") .. ui.display_agent(x)
+		end,
+	}, function(choice)
+		if not choice then
+			return
+		end
+		if choice.new then
 			M._launch(opts, ctx, msg)
 		else
-			local items = vim.list_extend({}, list)
-			items[#items + 1] = { new = true }
-			ui.select(items, {
-				prompt = "Send to agent",
-				format_item = function(x)
-					return x.new and "➕ New agent…" or ui.display_agent(x)
-				end,
-			}, function(choice)
-				if not choice then
-					return
-				end
-				if choice.new then
-					M._launch(opts, ctx, msg)
-				else
-					M._confirm_send(opts, ctx, msg, choice)
-				end
-			end)
+			M._confirm_send(opts, ctx, msg, choice)
 		end
 	end)
 end

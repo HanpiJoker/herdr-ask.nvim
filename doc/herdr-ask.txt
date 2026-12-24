@@ -9,7 +9,12 @@ full lifecycle visibility (idle/working/blocked/done).
 
 It combines two workflows:
 - target resolution from herdr-nvim: the lone agent in the workspace, else the
-  lone agent in the current tab, else a |vim.ui.select| picker;
+  lone agent in the current tab, else a |vim.ui.select| picker; resolution is
+  status-aware: only ready (idle/done) agents are auto-targeted, so a busy
+  agent's ongoing turn is never delayed or derailed by default. When every
+  agent is busy, `on_busy` decides: "ask" (default) shows a picker — queue to a
+  specific agent or start a new one; "new" launches directly; "queue" sends
+  anyway (the prompt queues behind the current turn);
 - delegation from herdr-context: when no agent fits (or |:HerdrAskNew|), split
   an unfocused sibling pane in the file's git root, `herdr agent start` a
   uniquely named agent there, then submit with `herdr agent prompt`.
@@ -71,6 +76,7 @@ CONFIG                                                   *herdr-ask-config*
       ratio = nil,           -- split ratio, nil = herdr default
       cwd = "git_root",      -- git_root | file_dir | cwd
       confirm = true,        -- payload preview before submit
+      on_busy = "ask",       -- no ready agent: ask | new | queue
       wait_timeout = 60000,  -- idle wait after agent_not_ready
     }
 <
