@@ -2,7 +2,7 @@
 
 > 🤖 **AI-developed**: this plugin was designed, implemented and tested by AI
 > coding agents (opencode running in herdr panes), directed and reviewed by a
-> human. See [AI development](#ai-development) below.
+> human. See [AI development](#ai-development) and the [review report](#review-report).
 
 Ask [herdr](https://herdr.dev/tui/) agents about the code you are looking at —
 from Neovim, into real herdr panes.
@@ -84,6 +84,49 @@ vim.pack.add({ "https://github.com/HanpiJoker/herdr-ask.nvim" })
 use({ "HanpiJoker/herdr-ask.nvim", config = function() require("herdr-ask").setup({}) end })
 ```
 
+## Usage
+
+Full manual inside Neovim: **`:help herdr-ask`** (lazy.nvim generates help tags
+on install; otherwise run `:helptags ALL` once). Jump directly with
+`:help :HerdrAsk`, `:help herdr-ask-config`, `:help herdr-ask-watch`,
+`:help herdr-ask-troubleshooting`.
+
+### Quick start
+
+1. Inside a herdr pane, stand on a line (or select code in Visual mode).
+2. `<leader>aa` (or `:HerdrAsk`) → type a question (empty = context only).
+3. Review the payload in the preview float: `<CR>`/`y` send, `e` edit, `q` cancel.
+
+No agent in this project? One is launched automatically in the file's git root
+(unfocused split — your cursor stays in Neovim).
+
+### Asking
+
+| what | how |
+|---|---|
+| current line | `<leader>aa` (n-mode) or `:HerdrAsk` |
+| visual selection | `<leader>aa` (x-mode) — charwise/linewise/blockwise; single-line charwise keeps exact columns |
+| line range | `:10,20HerdrAsk` |
+| always a new agent | `<leader>an` or `:HerdrAskNew [kind]` (opencode, codex, claude, gemini, pi, grok, qwen) |
+| explicit pane | `:lua require("herdr-ask").ask({ target = "wJ:p3" })` |
+
+Resolution order: workspace → project (same git root / file inside agent cwd)
+→ ready-only (idle/done; blocked never auto-picked) → lone agent → lone
+same-tab agent → picker (busy ⏳, blocked 🚫, plus "New agent…"). A blocked
+target or a not-ready timeout never drops your question: alternatives or a
+retry are offered.
+
+### Watching agent edits
+
+| what | how |
+|---|---|
+| live change feed | `<leader>hw` / `:HerdrChanges` — `<CR>` jump to first changed line, `d` diff review, `q` close |
+| diff review of a file | `:HerdrDiff [file]` — snapshot before the agent's first edit vs live file, native side-by-side; `]c`/`[c` hunks, `q` close (your own `q` mappings are restored) |
+| highlights / notifications | automatic on every external change (`+a -r`, DiffAdd/Change/Delete for 10s) |
+| unsaved buffer | never clobbered — a ⚠ conflict is recorded instead |
+
+Saving a file takes ownership: the review baseline resets.
+
 ## Config
 
 | option | default | meaning |
@@ -95,8 +138,70 @@ use({ "HanpiJoker/herdr-ask.nvim", config = function() require("herdr-ask").setu
 | `confirm` | `true` | payload preview before submit |
 | `on_busy` | `"ask"` | no ready agent: `ask` \| `new` \| `queue` |
 | `on_foreign` | `"new"` | no agent in this project: `new` \| `ask` |
-| `wait_timeout` | `60000` | idle wait after `agent_not_ready` |
+| `wait_timeout` | `60000` | idle wait after `agent_not_ready` (question kept on timeout) |
 | `watch` | `{enabled=true, debounce_ms=150, interval=500, highlight_ms=10000, notify=true, feed_width=48, autoread=true}` | live file sync + change visibility + diff review |
+
+Per-option help: `:help herdr-ask-config`.
+
+## Implementation map
+
+Feature → code (pure Lua, ~1,300 lines + tests):
+
+| feature | implementation |
+|---|---|
+| commands / gating | `plugin/herdr-ask.lua` — `HERDR_ENV` + Neovim 0.11 guards; watch commands registered by `watch.setup` |
+| ask flow, routing, policies | `lua/herdr-ask/init.lua` — `ask()` → `_route()` (project → status → uniqueness → picker) → `_confirm_send()` / `_launch()`; blocked/wait-timeout recovery; concurrent-launch name reservation |
+| selection & payload | `lua/herdr-ask/context.lua` — `capture()`, `visual_span()` (`getregionpos`, byte columns), `exit_visual()` (x-mode mark commit), `payload()`, `shorten()` (`vim.fs.relpath`), cached `git_root()` / `project_match()` |
+| herdr CLI backend | `lua/herdr-ask/herdr.lua` — async `vim.system` + JSON (`run/agents/resolve/ready/unique_name/split/start/wait_idle/prompt/pane_close`); expected errors quiet, no payload leak in notifications |
+| preview & picker | `lua/herdr-ask/ui.lua` — payload preview float, `vim.ui.select` passthrough, agent labels with name |
+| live watch | `lua/herdr-ask/watch.lua` — per-directory `fs_event` + stat fingerprint + persistent debounce timer, `fs_poll` fallback in a separate timer slot; baseline seeded on buffer attach; race-safe reload (stat before/after `checktime`); single histogram `vim.diff` for highlights + counts; per-buffer highlight timers; conflict protection; live feed; snapshot diff review with temporary/restored `q` mappings; full teardown on `stop()` |
+| tests | `tests/run.lua` (unit + real-key x-mapping regression), `tests/watch.lua` (24 integration checks), `tests/e2e.lua` (5 live agent paths) |
+
+## Review report
+
+Multi-seat code review (2026-12-24), all findings verified against code and
+live experiments before acceptance:
+
+- **Process**: four parallel read-only review seats — correctness/edge cases,
+  design/architecture, performance/simplification, packaging/delivery — plus a
+  council synthesis. Every claim was checked against the source, the local
+  Neovim runtime/source tags, or a probe before being accepted.
+- **Fixed** (commit `46885e7`):
+  - *x-mode capture*: Visual mode ended before capture (`feedkeys "nx"`,
+    Select modes covered) — previously the previous/empty selection was sent.
+  - *watch correctness*: baseline seeded on buffer attach (first edit after
+    `:edit` no longer missed); race-safe reload (stat before+after `checktime`,
+    retry on instability); review `q` mappings temporary and restored on every
+    close route (macro recording no longer hijacked); one diff for highlights
+    and counts; per-buffer highlight-timer cancellation; persistent debounce
+    timer + separate poll slot; watches reconciled on write/rename; commands
+    gated on `watch.setup`; `autoread` opt-out and restored on stop.
+  - *never lose a question*: blocked agents never auto-picked and fall back to
+    the picker; `wait_idle` timeout keeps the payload with a retry offer;
+    aborted launches close their pane; concurrent launches reserve names.
+  - *performance*: `git_root` cached per directory (timeouts not memoized),
+    cheap containment check before any subprocess, git info computed once per
+    ask (was 5+N sync git waits, worst case ~26 s freeze on a hung FS).
+  - *packaging*: minimum Neovim bumped to 0.11 with a load-time guard
+    (`getregionpos`/`vim.fs.relpath` are 0.11+), README/help aligned, help
+    tags, `.gitignore`.
+- **Rejected seat claims** (evidence over confidence):
+  - "`vim.fs.relpath` arguments reversed" — wrong: the signature is
+    `relpath(base, target)`; unit tests and live e2e confirm relative paths.
+  - "`wait()` timeout orphans git processes" — wrong on this build: the child
+    is killed (`code=124, signal=15`); the real issue (timeout ≠ non-repo) is
+    handled by not memoizing timeouts.
+  - merged `rev-parse --show-toplevel --abbrev-ref HEAD` — unsafe in unborn
+    repos (exit 128 where root-only succeeds); kept separate.
+  - multiline reference format `file:10:3-12:5` — overridden by herdr-nvim
+    reference semantics: multiline selections drop columns (`file:10-12`).
+- **Verification evidence**: unit tests ALL PASS (incl. red/green x-mode
+  regression), watch integration 24/24, live e2e 5/5 against real herdr agents
+  (delegate, explicit target, picker, charwise columns confirmed agent-side,
+  unborn foreign repo); clean-room lazy.nvim install from GitHub verified.
+- **Not yet live-verified** (code paths statically checked): `fs_poll`
+  fallback under real inotify exhaustion, `on_busy=new/queue` against genuinely
+  busy agents, `:HerdrDiff` under a real interactive UI.
 
 ## Tests
 
@@ -116,7 +221,9 @@ community implementations (herdr-nvim, herdr-context, gitsigns.nvim,
 live-autoread.nvim, claudecode.nvim), wrote the code and tests, and verified
 each change with headless unit/integration runs and live end-to-end tests
 against real herdr agents. Every feature shipped with passing tests; the
-commit history reflects that iterative, verified process.
+commit history reflects that iterative, verified process. The
+[review report](#review-report) above documents the multi-seat review of the
+finished plugin, including which reviewer claims were rejected by evidence.
 
 It is, fittingly, a tool for the workflow that produced it: asking herdr
 agents about code from Neovim.

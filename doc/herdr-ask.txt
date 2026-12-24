@@ -1,51 +1,65 @@
 *herdr-ask.txt*   Ask herdr agents about the code you are looking at
 
-INTRODUCTION                                                        *herdr-ask*
+==============================================================================
+CONTENTS                                                  *herdr-ask-contents*
+
+    1. Introduction ...................... |herdr-ask|
+    2. Requirements ...................... |herdr-ask-requirements|
+    3. Installation ...................... |herdr-ask-install|
+    4. Quick start ....................... |herdr-ask-quickstart|
+    5. Usage ............................. |herdr-ask-usage|
+    6. Target resolution ................. |herdr-ask-resolution|
+    7. Busy / foreign policies ........... |herdr-ask-policies|
+    8. Payload format .................... |herdr-ask-payload|
+    9. Live file watch ................... |herdr-ask-watch|
+   10. Commands .......................... |herdr-ask-commands|
+   11. Lua API ........................... |herdr-ask-api|
+   12. Configuration ..................... |herdr-ask-config|
+   13. Troubleshooting ................... |herdr-ask-troubleshooting|
+   14. Tests ............................. |herdr-ask-tests|
+   15. AI development .................... |herdr-ask-ai|
+
+==============================================================================
+1. Introduction                                                  *herdr-ask*
 
 herdr-ask.nvim bridges Neovim and the herdr TUI: select code (or stand on a
 line), optionally type a question, and the payload goes to a coding agent
 running in a real herdr pane — never inside a Neovim terminal, so herdr keeps
-full lifecycle visibility (idle/working/blocked/done).
+full lifecycle visibility (idle/working/blocked/done). While the agent edits
+files on disk, your buffers stay in sync and every change is visible: line
+highlights, +a -r notifications, a live change feed, and a native diff review
+of everything the agent changed since your last save.
 
-It combines two workflows:
-- target resolution from herdr-nvim, made project- and status-aware: candidates
-  are first scoped to the current file's project (same git root, or the file
-  inside the agent's cwd) — an agent in another repo has a different session
-  context and is never auto-targeted. Within the project, only ready
-  (idle/done) agents are auto-targeted (lone workspace agent, else lone
-  same-tab agent, else a |vim.ui.select| picker), so a busy agent's ongoing
-  turn is not delayed or derailed. When every project agent is busy, `on_busy`
-  decides: "ask" (default) shows a queue-or-new picker; "new" launches
-  directly; "queue" sends anyway (queues behind the current turn; blocked
-  agents are never auto-picked). When no
-  agent works in this project, `on_foreign` decides: "new" (default) launches
-  one in the file's git root; "ask" offers foreign agents (marked ⚠) plus a
-  new one;
-- delegation from herdr-context: when no agent fits (or |:HerdrAskNew|), split
-  an unfocused sibling pane in the file's git root, `herdr agent start` a
-  uniquely named agent there, then submit with `herdr agent prompt`.
+It combines two community workflows:
+- target resolution from herdr-nvim, made project- and status-aware
+  (|herdr-ask-resolution|);
+- delegation from herdr-context: split an unfocused sibling pane, start a
+  uniquely named agent there, submit the payload (|:HerdrAskNew|).
 
-Payloads carry a `path:line[-line][:col-col]` reference shortened against the
-agent's cwd, the exact selected text in a fenced block, an unsaved-buffer note
-when relevant, and `repo: name @ branch`. With `confirm = true` (default) a
-float previews the exact payload: <CR>/y submit, e edit the message, q cancel.
+Pure Lua, no dependencies. Inert outside herdr (HERDR_ENV=1), so it can share
+<leader>a keys with avante.nvim: avante outside herdr, herdr-ask inside.
 
-REQUIREMENTS                                            *herdr-ask-requirements*
+==============================================================================
+2. Requirements                                       *herdr-ask-requirements*
 
-- Neovim >= 0.11 (getregionpos, vim.fs.relpath)
-- herdr TUI >= 0.7.5 with the `herdr` CLI in $PATH
+- Neovim >= 0.11 (getregionpos, vim.fs.relpath). A load-time guard notifies
+  and aborts on older versions.
+- herdr TUI >= 0.7.5 with the `herdr` CLI in $PATH.
 - Neovim running inside a herdr pane (HERDR_ENV=1); the plugin refuses to act
-  otherwise
+  otherwise.
+- Linux/macOS first (Unix path semantics).
 
-SETUP                                                       *herdr-ask-setup*
+==============================================================================
+3. Installation                                           *herdr-ask-install*
 
-lazy.nvim (gate on herdr so avante.nvim can own <leader>a outside herdr): >lua
+lazy.nvim (recommended; gate on herdr so avante.nvim can own <leader>a
+outside herdr): >lua
 
     local inside_herdr = vim.env.HERDR_ENV == "1"
     {
       "HanpiJoker/herdr-ask.nvim",
       cond = inside_herdr,
-      event = "VeryLazy",
+      event = "VeryLazy",   -- start the file watch at startup
       cmd = { "HerdrAsk", "HerdrAskNew", "HerdrChanges", "HerdrDiff" },
       keys = {
         { "<leader>aa", function() require("herdr-ask").ask() end, mode = "n" },
@@ -57,65 +71,216 @@ lazy.nvim (gate on herdr so avante.nvim can own <leader>a outside herdr): >lua
       opts = { kind = "opencode" },
     }
 <
-LIVE FILE WATCH                                        *herdr-ask-watch*
+Any manager that puts the repo on 'runtimepath' works; then call
+`require("herdr-ask").setup({})` once at startup (inside herdr). Examples: >lua
 
-While agents edit files on disk, nvim stays in sync and the changes are
-visible (enabled by default, `opts.watch`). Detection follows the patterns of
+    MiniDeps.add("HanpiJoker/herdr-ask.nvim")                       -- mini.deps
+    vim.pack.add({ "https://github.com/HanpiJoker/herdr-ask.nvim" }) -- vim.pack
+    use({ "HanpiJoker/herdr-ask.nvim",                              -- packer
+          config = function() require("herdr-ask").setup({}) end })
+<
+Help tags: lazy.nvim generates them on install. With other setups run
+`:helptags ALL` once, then `:help herdr-ask`.
+
+==============================================================================
+4. Quick start                                         *herdr-ask-quickstart*
+
+Inside a herdr pane, in a file buffer:
+
+    1. Stand on a line (or select code in Visual mode).
+    2. Press <leader>aa  (or :HerdrAsk).
+    3. Type a question — empty sends just the code context.
+    4. Review the payload in the preview float: <CR>/y send, e edit, q cancel.
+
+No agent in this project? One is launched automatically in the file's git
+root (unfocused split; your cursor stays in Neovim). While it edits files,
+watch the changes: <leader>hw opens the live feed, d on an entry opens the
+diff review, :HerdrDiff reviews the current file directly.
+
+==============================================================================
+5. Usage                                                     *herdr-ask-usage*
+
+ASKING~
+- Normal mode, current line:  <leader>aa  or  |:HerdrAsk|
+- Visual selection (charwise/linewise/blockwise):  <leader>aa in x-mode.
+  The mapping ends Visual mode first, so the CURRENT selection is captured
+  (exact byte columns for single-line charwise spans).
+- Line range:  `:10,20HerdrAsk`
+- The question prompt accepts empty input: the payload is then context only.
+- An unnamed buffer is refused (agents need a real file path).
+
+NEW AGENTS~
+- |:HerdrAskNew| [kind] always launches: unfocused split in the file's git
+  root (configurable, |herdr-ask-cwd|) → `herdr agent start ask-N` → prompt.
+- <leader>an is the suggested mapping (n and x modes).
+- Kinds: opencode, codex, claude, gemini, pi, grok, qwen (command completion).
+- If the agent is not instantly ready (agent_not_ready), the plugin waits up
+  to |herdr-ask-wait_timeout|; on timeout your question is KEPT and a retry
+  is offered.
+
+EXPLICIT TARGET~
+- `require("herdr-ask").ask({ target = "wJ:p3" })` skips resolution.
+  Cross-project sends keep the absolute path and warn about the foreign
+  context (|herdr-ask-payload|). A blocked target offers alternatives instead
+  of dropping the question.
+
+PREVIEW FLOAT~
+    <CR> / y   submit exactly what is shown
+    e          edit the question, re-preview
+    q / <Esc>  cancel (nothing is sent)
+Set |herdr-ask-confirm| = false to skip the preview.
+
+==============================================================================
+6. Target resolution                                   *herdr-ask-resolution*
+
+Candidates are filtered and preferred in this order:
+
+    1. WORKSPACE   only agents in the current herdr workspace.
+    2. PROJECT     same git root as the file, or the file inside the agent's
+                   cwd. An agent in another repo has a different session
+                   context and is never auto-targeted.
+    3. STATUS      only ready (idle/done) agents are auto-targeted; a busy
+                   agent's current turn is not delayed or derailed. blocked
+                   agents are never auto-picked.
+    4. UNIQUENESS  lone project agent → lone same-tab agent → otherwise a
+                   |vim.ui.select| picker (agent name shown; busy ⏳,
+                   blocked 🚫, plus a "New agent…" entry).
+
+No ready agent in the project → |herdr-ask-on_busy|.
+No agent in the project at all → |herdr-ask-on_foreign|.
+
+==============================================================================
+7. Busy / foreign policies                               *herdr-ask-policies*
+
+*herdr-ask-on_busy*  when every project agent is busy:
+    "ask"    (default) picker: queue behind a busy agent, or start new.
+    "new"    launch a new agent directly.
+    "queue"  send to the resolved agent anyway (queues after its current
+             turn). blocked agents are excluded; if only blocked remain,
+             the picker is shown.
+
+*herdr-ask-on_foreign*  when no agent works in this project:
+    "new"    (default) launch one in the file's git root.
+    "ask"    picker with foreign agents (marked ⚠) plus a new one. Choosing
+             a foreign agent is explicit: the payload keeps the absolute
+             path and tells the agent the file is outside its cwd.
+
+A `working` target is allowed with a preview warning; a `blocked` target
+refuses prompts — the picker re-offers instead of losing your question.
+
+==============================================================================
+8. Payload format                                         *herdr-ask-payload*
+
+The submitted text is assembled as: >
+
+    <question>                          (omitted when empty)
+
+    path:line[-line][:col-col]          (shortened against the agent's cwd)
+
+    ```<filetype>
+    <exact selected text>
+    ```
+
+    note: buffer has unsaved changes…   (only when the buffer is modified)
+
+    repo: <root-name> @ <branch>        (only inside a git repo)
+<
+Reference rules (herdr-nvim semantics):
+- single-line charwise span: `file:12:5-9` (1-indexed inclusive columns);
+- single whole line: `file:12`;
+- linewise/blockwise, whole-line and MULTILINE charwise selections: whole
+  lines, `file:12-14` (columns never describe a multiline span).
+Paths outside the agent's cwd stay absolute; a cross-project send appends a
+note telling the agent so.
+
+==============================================================================
+9. Live file watch                                           *herdr-ask-watch*
+
+Enabled by default (|herdr-ask-watch-enabled|). While agents edit files on
+disk, nvim stays in sync and the changes are visible. Detection follows
 gitsigns.nvim's repo watcher and live-autoread.nvim:
 
-- One libuv |fs_event| watcher per *directory* of loaded file buffers. The
-  directory inode is stable across atomic writes (write-temp + rename), so no
-  watcher restarts are needed. Events are filtered by a stat fingerprint
-  (ino/size/mtime; atime excluded so mere reads never trigger), trailing-
-  debounced (`debounce_ms`), and handled on the main loop. If fs_event is
-  unavailable (inotify limits, network fs) it falls back to mtime polling
-  (`interval`). Unmodified buffers reload automatically; a buffer with unsaved
-  edits is never clobbered — a conflict entry is recorded and warned instead.
-- On each reload the pre/post contents are diffed: added/changed/deleted lines
-  are highlighted (DiffAdd/DiffChange/DiffDelete, fading after 10s), a
-  notification summarizes `+a -r path`, and gitsigns is refreshed.
-- |:HerdrChanges| (mapped to <leader>hw in the reference setup) toggles a live
-  sidebar streaming every external change (time, +a -r, path; conflicts marked
-  ⚠). <CR> opens the file at the first changed line, d opens a diff review,
-  q closes.
-- The pre-agent snapshot of each touched buffer is kept until you save, so
-  |:HerdrDiff| opens a native side-by-side diff (claudecode.nvim style) of
-  everything the agents changed since your last save: ]c/[c to move between
-  hunks, q to close the review tab (any pre-existing buffer-local q mapping
-  is restored on close).
+- One libuv fs_event watcher per DIRECTORY of loaded file buffers (stable
+  across atomic write-temp+rename). Events are filtered by a stat
+  fingerprint (ino/size/mtime; atime excluded, mere reads never trigger),
+  trailing-debounced (|herdr-ask-debounce_ms|), handled on the main loop.
+  fs_event unavailable (inotify limits, network fs) → mtime polling
+  (|herdr-ask-interval|), announced once.
+- Buffers attach with a baseline immediately: the FIRST external edit after
+  opening a file is caught. Reloads are race-safe (a write landing during
+  the reload is rechecked, never adopted stale).
+- Unmodified buffers reload automatically. A buffer with unsaved edits is
+  NEVER clobbered: a conflict entry (⚠) is recorded and warned instead.
+- Each reload diffs pre/post contents once: added/changed/deleted lines are
+  highlighted (DiffAdd/DiffChange/DiffDelete, fading after
+  |herdr-ask-highlight_ms|), a notification summarizes `+a -r path`, and
+  gitsigns is refreshed.
+- Your own saves reset the review baseline and never look external.
 
-For hunk-level git review use gitsigns (]c/[c navigation, preview); for full
-agent-diff staging/commit see herdr-gitview.
+FEED — |:HerdrChanges| (suggested mapping <leader>hw)~
+A live sidebar streaming every external change (time, +a -r, path; conflicts
+marked ⚠), newest first, capped at 100 entries:
+    <CR>   open the file at the first changed line
+    d      open the diff review for that file
+    q      close the feed
 
-COMMANDS                                                 *herdr-ask-commands*
+DIFF REVIEW — |:HerdrDiff| [file]~
+The pre-agent snapshot of each touched buffer is kept until you save, so
+this opens a native side-by-side diff (claudecode.nvim style) of everything
+the agents changed since your last save:
+    ]c / [c   move between hunks
+    q         close the review tab (restores any pre-existing buffer-local
+              q mapping — macro recording keeps working)
+
+For hunk-level git review use gitsigns; for full agent-diff staging/commit
+see herdr-gitview.
+
+==============================================================================
+10. Commands                                             *herdr-ask-commands*
 
 :HerdrAsk                                                       *:HerdrAsk*
                 Ask about the current line; with a range (:10,20HerdrAsk)
-                about those lines. Resolves an existing agent, launches
-                a new one when the workspace has none.
+                about those lines. Resolves an existing agent, launches a
+                new one when no agent fits.
 :HerdrAskNew [kind]                                             *:HerdrAskNew*
-                Always launch a new agent (default kind from opts.kind).
+                Always launch a new agent (default kind: |herdr-ask-kind|).
+                Supports a range too.
 :HerdrChanges                                                   *:HerdrChanges*
                 Toggle the live external-change feed. Registered by the
-                watch; unavailable when watch.enabled = false.
+                watch; absent when watch.enabled = false.
 :HerdrDiff [file]                                               *:HerdrDiff*
-                Native diff review of agent changes to the current
-                buffer (or [file]) since your last save. Registered by
-                the watch; unavailable when watch.enabled = false.
+                Native diff review of agent changes to the current buffer
+                (or [file]) since your last save. Registered by the watch;
+                absent when watch.enabled = false.
 
-LUA API                                                     *herdr-ask-api*
+==============================================================================
+11. Lua API                                                  *herdr-ask-api*
 
 require("herdr-ask").setup(opts)                          *herdr-ask.setup()*
+    Merge opts over defaults (|herdr-ask-config|) and start the watch when
+    enabled. Called automatically with {} on first use if you never call it.
+
 require("herdr-ask").ask(opts)                            *herdr-ask.ask()*
-    opts.visual   capture the last visual selection (use from x-mode mappings)
-    opts.range    {l1, l2}
+    opts.visual   capture the last visual selection (use from x-mode
+                  mappings; Visual mode is ended first so marks are current)
+    opts.range    {l1, l2} line range
     opts.new      force a new agent
     opts.kind     kind for the new agent (opencode, codex, claude, …)
     opts.target   explicit pane id, skips resolution
 
-CONFIG                                                   *herdr-ask-config*
+require("herdr-ask.watch").changes()                    *herdr-ask.changes()*
+    List of recorded external changes (newest first):
+    { path, buf, time, added, removed, first_line, conflict, display }.
+require("herdr-ask.watch").backend()                    *herdr-ask.backend()*
+    "fs_event" | "fs_poll" | nil (stopped).
+require("herdr-ask.watch").snapshot([buf])             *herdr-ask.snapshot()*
+    Pre-agent lines kept for :HerdrDiff, or nil.
 
->lua
+==============================================================================
+12. Configuration                                         *herdr-ask-config*
+
+Passed to setup() / lazy `opts`. Defaults: >lua
+
     opts = {
       kind = "opencode",     -- default kind for new agents
       direction = "right",   -- split direction (right|down)
@@ -124,7 +289,7 @@ CONFIG                                                   *herdr-ask-config*
       confirm = true,        -- payload preview before submit
       on_busy = "ask",       -- no ready agent: ask | new | queue
       on_foreign = "new",    -- no agent in this project: new | ask
-      wait_timeout = 60000,  -- idle wait after agent_not_ready
+      wait_timeout = 60000,  -- idle wait after agent_not_ready (ms)
       watch = {
         enabled = true,      -- live-sync buffers while agents edit
         debounce_ms = 150,   -- trailing debounce for fs_event bursts
@@ -136,21 +301,78 @@ CONFIG                                                   *herdr-ask-config*
       },
     }
 <
-NOTES                                                     *herdr-ask-notes*
+Option tags: ~
+*herdr-ask-kind*        default agent kind for launches.
+*herdr-ask-direction*   split direction for new agent panes.
+*herdr-ask-ratio*       split ratio (nil = herdr default).
+*herdr-ask-cwd*         launch working directory: git_root (file's repo root,
+                    fallback file dir), file_dir, or cwd (nvim's cwd).
+*herdr-ask-confirm*     preview the exact payload before submitting.
+herdr-ask-on_busy     see |herdr-ask-on_busy| (policies section).
+herdr-ask-on_foreign  see |herdr-ask-on_foreign| (policies section).
+*herdr-ask-wait_timeout*  how long to wait for a not-ready new agent; on
+                    timeout the question is kept and a retry offered.
+*herdr-ask-watch-enabled*  master switch for the live watch. When false,
+                    :HerdrChanges/:HerdrDiff are not registered.
+*herdr-ask-debounce_ms*  trailing debounce for fs_event bursts.
+*herdr-ask-interval*  fs_poll fallback polling interval.
+*herdr-ask-highlight_ms*  lifetime of changed-line highlights.
+*herdr-ask-notify*    per-change +a -r / conflict notifications.
+*herdr-ask-feed_width*  width of the :HerdrChanges sidebar.
+*herdr-ask-autoread*  set 'autoread' while watching (needed for checktime
+                    auto-reload); the previous value is restored on stop.
 
-- Selection semantics follow herdr-nvim: single-line charwise spans keep exact
-  byte columns (`path:12:5-9`); linewise/blockwise, whole-line and multiline
-  charwise selections send whole lines (`path:12-14`).
-- A `blocked` target is never auto-picked and refuses prompts: the picker marks
-  it 🚫 and offers another target (or a new agent) instead of dropping your
-  question. A `working` target is allowed with a warning; the prompt queues
-  after the current turn. If a new agent is not ready in time, the question is
-  kept and a retry is offered.
-- An explicit cross-project send (opts.target or the foreign picker) keeps the
-  absolute path and appends a note telling the agent the file is outside its
-  cwd; the preview warns about the different context.
-- New-agent panes are created unfocused; your cursor stays in Neovim.
-- Tests: `nvim -l tests/run.lua` (unit) and `nvim -l tests/watch.lua` (live
-  watch) from the plugin root; `nvim --headless -l tests/e2e.lua` inside herdr.
+==============================================================================
+13. Troubleshooting                                 *herdr-ask-troubleshooting*
+
+"not inside a herdr pane"~
+    The plugin is inert unless HERDR_ENV=1. Launch nvim inside a herdr pane.
+
+"requires Neovim >= 0.11"~
+    getregionpos() and vim.fs.relpath are 0.11+. Upgrade Neovim.
+
+:HerdrChanges / :HerdrDiff unknown command~
+    The watch is disabled (watch.enabled=false) or setup() has not run.
+    Commands are registered by watch.setup and removed by watch.stop.
+
+"buffer has no file name"~
+    Ask from a real file buffer; agents need a path to work with.
+
+Agent is blocked (🚫)~
+    It is waiting at a dialog in its pane. Inspect it there; the picker
+    offers another target or a new agent — your question is not lost.
+
+"fs_event unavailable … watching via poll"~
+    inotify limits or a network filesystem. Polling works the same, at
+    |herdr-ask-interval| granularity. Raise fs.inotify.max_user_watches if
+    you prefer the event backend.
+
+"⚠ … changed on disk; buffer has unsaved edits (not reloaded)"~
+    Conflict protection: save (or undo) your edits, then the next external
+    change reloads normally. Nothing was clobbered.
+
+q does not record macros after a diff review~
+    Should not happen: review q mappings are temporary and restored on every
+    close route. If it does, report it with your Neovim version.
+
+==============================================================================
+14. Tests                                                  *herdr-ask-tests*
+
+From the plugin root: >sh
+
+    nvim -l tests/run.lua     # headless unit tests (pure logic + x-mapping)
+    nvim -l tests/watch.lua   # live watch integration (24 checks)
+    nvim --headless -l tests/e2e.lua   # inside herdr: real agent panes
+<
+The e2e test creates real agent panes (ask-N); close them afterwards with
+`herdr pane close <id>` (ids are printed).
+
+==============================================================================
+15. AI development                                            *herdr-ask-ai*
+
+This plugin was designed, implemented and tested by AI coding agents
+(opencode running in herdr panes), directed and reviewed by a human. See the
+README's "AI development" and "Review report" sections for the feature
+inventory, multi-seat code review and verification evidence.
 
  vim:tw=78:ts=8:ft=help:norl:
