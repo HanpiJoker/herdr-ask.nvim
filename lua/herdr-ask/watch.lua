@@ -887,10 +887,15 @@ end
 
 -- Embedded key footer for the hunk float: compact aligned columns that fit
 -- inside the narrow float (no separate help window to overlap it).
+-- One key per line: a two-column footer gets clipped in narrow floats
+-- (herdr panes), and vertical reads better than truncated horizontal.
 local FLOAT_KEY_LINES = {
-	"]c/[c  next/prev hunk    a  apply hunk",
-	"R      revert (writes)   D  full diff",
-	"q/Esc  back              ?  hide keys",
+	"]c/[c  next/prev hunk",
+	"a      apply hunk",
+	"R      revert (writes disk)",
+	"D      full diff",
+	"q/Esc  back",
+	"?      hide keys",
 }
 
 -- Render only the current hunk: baseline (a-side) and current (b-side) slices

@@ -432,11 +432,11 @@ if fwin then
 		flines
 	)
 	check(
-		"float embeds keys footer (separator + compact keys)",
+		"float embeds keys footer (separator + vertical keys)",
 		flines:find("── keys ──", 1, true) ~= nil
 			and flines:find("]c/[c  next/prev hunk", 1, true) ~= nil
-			and flines:find("a  apply hunk", 1, true) ~= nil
-			and flines:find("?  hide keys", 1, true) ~= nil,
+			and flines:find("a      apply hunk", 1, true) ~= nil
+			and flines:find("?      hide keys", 1, true) ~= nil,
 		flines
 	)
 	check("float uses no separate help window", find_float(" keys ") == nil and #editor_floats() == 1, #editor_floats())
@@ -450,7 +450,7 @@ if fwin then
 		"? hides embedded keys footer",
 		#hidden < lines_visible
 			and hidden_text:find("── keys ──", 1, true) == nil
-			and hidden_text:find("?  hide keys", 1, true) == nil
+			and hidden_text:find("?      hide keys", 1, true) == nil
 			and hidden_text:find("? keys", 1, true) ~= nil,
 		hidden_text
 	)
@@ -479,7 +479,7 @@ if fwin then
 		"? restores embedded keys footer",
 		#shown == lines_visible
 			and shown_text:find("── keys ──", 1, true) ~= nil
-			and shown_text:find("?  hide keys", 1, true) ~= nil,
+			and shown_text:find("?      hide keys", 1, true) ~= nil,
 		shown_text
 	)
 	check(
