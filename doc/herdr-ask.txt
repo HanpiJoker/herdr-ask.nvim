@@ -42,8 +42,7 @@ lazy.nvim (gate on herdr so avante.nvim can own <leader>a outside herdr): >lua
 
     local inside_herdr = vim.env.HERDR_ENV == "1"
     {
-      dir = "~/WorkSpace/herdr-ask.nvim",
-      name = "herdr-ask.nvim",
+      "HanpiJoker/herdr-ask.nvim",
       cond = inside_herdr,
       event = "VeryLazy",
       cmd = { "HerdrAsk", "HerdrAskNew", "HerdrChanges", "HerdrDiff" },

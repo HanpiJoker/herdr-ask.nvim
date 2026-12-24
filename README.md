@@ -1,5 +1,9 @@
 # herdr-ask.nvim
 
+> 🤖 **AI-developed**: this plugin was designed, implemented and tested by AI
+> coding agents (opencode running in herdr panes), directed and reviewed by a
+> human. See [AI development](#ai-development) below.
+
 Ask [herdr](https://herdr.dev/tui/) agents about the code you are looking at —
 from Neovim, into real herdr panes.
 
@@ -28,15 +32,26 @@ Agents run in herdr panes, not inside Neovim terminals, so herdr keeps full
 lifecycle visibility. Pure Lua, no dependencies; refuses to act outside
 `HERDR_ENV=1`.
 
-## Install (lazy.nvim)
+## Requirements
+
+- Neovim >= 0.10 (`getregionpos`; 0.11+ recommended)
+- [herdr](https://herdr.dev/tui/) TUI with the `herdr` CLI in `$PATH`
+- Neovim launched **inside a herdr pane** (`HERDR_ENV=1`); the plugin is inert
+  outside herdr
+
+## Install
+
+Standard Neovim plugin layout (`lua/`, `plugin/`, `doc/`), no dependencies —
+works with any plugin manager.
+
+### lazy.nvim
 
 ```lua
 local inside_herdr = vim.env.HERDR_ENV == "1"
 {
-  dir = "~/WorkSpace/herdr-ask.nvim",
-  name = "herdr-ask.nvim",
+  "HanpiJoker/herdr-ask.nvim",
   cond = inside_herdr, -- outside herdr, avante.nvim owns <leader>a
-  event = "VeryLazy",
+  event = "VeryLazy", -- start the file watch at startup, not on first keypress
   cmd = { "HerdrAsk", "HerdrAskNew", "HerdrChanges", "HerdrDiff" },
   keys = {
     { "<leader>aa", function() require("herdr-ask").ask() end, mode = "n" },
@@ -48,9 +63,24 @@ local inside_herdr = vim.env.HERDR_ENV == "1"
 }
 ```
 
-`<leader>aa`/`<leader>an` deliberately reuse avante's ask/new-ask slots: the
-config enables avante only outside herdr and this plugin only inside, so the
-same muscle memory works in both worlds.
+`<leader>aa`/`<leader>an` deliberately reuse avante's ask/new-ask slots: enable
+avante only outside herdr and this plugin only inside, so the same muscle
+memory works in both worlds.
+
+### Other managers
+
+Any manager that puts the repo on `runtimepath` works; then call
+`require("herdr-ask").setup({ kind = "opencode" })` once at startup (inside
+herdr). Examples:
+
+```lua
+-- mini.deps
+MiniDeps.add("HanpiJoker/herdr-ask.nvim")
+-- vim.pack (Neovim 0.12+)
+vim.pack.add({ "https://github.com/HanpiJoker/herdr-ask.nvim" })
+-- packer.nvim
+use({ "HanpiJoker/herdr-ask.nvim", config = function() require("herdr-ask").setup({}) end })
+```
 
 ## Config
 
@@ -75,4 +105,20 @@ nvim -l tests/watch.lua  # live watch (fs_event reload/rename/diff-review/confli
 nvim --headless -l tests/e2e.lua
 ```
 
-MIT.
+## AI development
+
+This plugin was built by AI coding agents — [opencode](https://opencode.ai)
+running in [herdr](https://herdr.dev/tui/) panes — under human direction and
+review. The human set the goals and constraints; the agents researched
+community implementations (herdr-nvim, herdr-context, gitsigns.nvim,
+live-autoread.nvim, claudecode.nvim), wrote the code and tests, and verified
+each change with headless unit/integration runs and live end-to-end tests
+against real herdr agents. Every feature shipped with passing tests; the
+commit history reflects that iterative, verified process.
+
+It is, fittingly, a tool for the workflow that produced it: asking herdr
+agents about code from Neovim.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
