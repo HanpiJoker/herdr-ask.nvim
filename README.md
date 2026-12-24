@@ -36,12 +36,12 @@ from Neovim, into real herdr panes.
   project; a later ask with no live agent resumes that session instead of
   starting cold (opencode/claude/codex; per-kind argv overridable).
   `:HerdrAskNew` always starts fresh.
-- **Default kind & models**: `:HerdrAgent` (`<leader>hA`) switches the DEFAULT
+- **Default kind & models**: `:HerdrAgent` (`<leader>aA`) switches the DEFAULT
   agent kind that new asks launch — a picker of kinds the running herdr server
   supports AND you have installed locally, showing the current default; it
   launches NOTHING. The choice is persisted (`kind.json`, wins over the setup
   `kind`); `:HerdrAgent ""` resets to the setup default. `:HerdrModel`
-  (`<leader>hm`) sets a kind's default model (persisted, passed as `--model` on
+  (`<leader>am`) sets a kind's default model (persisted, passed as `--model` on
   every later launch/resume) and can restart a live idle agent with its session
   resumed and the new model applied; busy agents are never interrupted.
 - **Live watch**: buffers auto-reload while agents edit — one libuv `fs_event`
@@ -91,18 +91,18 @@ local inside_herdr = vim.env.HERDR_ENV == "1"
     { "<leader>aa", function() require("herdr-ask").ask({ visual = true }) end, mode = "x" },
     { "<leader>an", function() require("herdr-ask").ask({ new = true }) end, mode = "n" },
     { "<leader>an", function() require("herdr-ask").ask({ new = true, visual = true }) end, mode = "x" },
-    { "<leader>hw", "<cmd>HerdrChanges<cr>", mode = "n" },
+    { "<leader>aw", "<cmd>HerdrChanges<cr>", mode = "n" },
     -- annotations (herdr-nvim workflow, merged)
-    { "<leader>hc", "<cmd>HerdrComment<cr>", mode = "n" },
-    { "<leader>hc", function() require("herdr-ask").comment_selection() end, mode = "x" },
-    { "<leader>hl", "<cmd>HerdrComments<cr>", mode = "n" },
-    { "<leader>hs", "<cmd>HerdrSend<cr>", mode = "n" },
-    { "<leader>hS", "<cmd>HerdrSubmit<cr>", mode = "n" },
-    { "<leader>hi", "<cmd>HerdrRef<cr>", mode = "n" },
-    { "<leader>hi", function() require("herdr-ask").ref_selection() end, mode = "x" },
+    { "<leader>ac", "<cmd>HerdrComment<cr>", mode = "n" },
+    { "<leader>ac", function() require("herdr-ask").comment_selection() end, mode = "x" },
+    { "<leader>al", "<cmd>HerdrComments<cr>", mode = "n" },
+    { "<leader>as", "<cmd>HerdrSend<cr>", mode = "n" },
+    { "<leader>aS", "<cmd>HerdrSubmit<cr>", mode = "n" },
+    { "<leader>ai", "<cmd>HerdrRef<cr>", mode = "n" },
+    { "<leader>ai", function() require("herdr-ask").ref_selection() end, mode = "x" },
     -- switch default ask kind / per-kind model config
-    { "<leader>hA", "<cmd>HerdrAgent<cr>", mode = "n" },
-    { "<leader>hm", "<cmd>HerdrModel<cr>", mode = "n" },
+    { "<leader>aA", "<cmd>HerdrAgent<cr>", mode = "n" },
+    { "<leader>am", "<cmd>HerdrModel<cr>", mode = "n" },
   },
   opts = { kind = "opencode" },
 }
@@ -175,12 +175,12 @@ comments on code spans, then deliver them all at once.
 
 | what | how |
 |---|---|
-| comment line / range | `<leader>hc` / `:HerdrComment` / `:10,20HerdrComment` |
-| comment selection | `<leader>hc` (x-mode) — exact columns kept for single-line charwise spans |
-| review the list | `<leader>hl` / `:HerdrComments` — pick a comment → Jump / Edit / Delete |
-| paste, don't submit | `<leader>hs` / `:HerdrSend` — the numbered review list lands in the agent's input cursor; you add words and press Enter yourself |
-| submit the review | `<leader>hS` / `:HerdrSubmit` — preview, then one numbered list with snippets |
-| cite a location | `<leader>hi` / `:HerdrRef` (n and x) — pastes `file:line[-line] ` mid-message, never submits |
+| comment line / range | `<leader>ac` / `:HerdrComment` / `:10,20HerdrComment` |
+| comment selection | `<leader>ac` (x-mode) — exact columns kept for single-line charwise spans |
+| review the list | `<leader>al` / `:HerdrComments` — pick a comment → Jump / Edit / Delete |
+| paste, don't submit | `<leader>as` / `:HerdrSend` — the numbered review list lands in the agent's input cursor; you add words and press Enter yourself |
+| submit the review | `<leader>aS` / `:HerdrSubmit` — preview, then one numbered list with snippets |
+| cite a location | `<leader>ai` / `:HerdrRef` (n and x) — pastes `file:line[-line] ` mid-message, never submits |
 | pending count | `require("herdr-ask").statusline()` → `"● N"` ("" when none) for your statusline |
 
 Comments are extmark-anchored: they follow edits (insertions above shift them,
@@ -212,8 +212,8 @@ integration report no id, so nothing is recorded for them.
 
 | what | how |
 |---|---|
-| switch default ask kind | `<leader>hA` / `:HerdrAgent [kind]` — picker of kinds the running herdr server supports AND installed locally (read live from the CLI), showing the current default; launches NOTHING; persisted in `kind.json` (wins over setup `kind`); `""` resets to setup |
-| set a kind's model | `<leader>hm` / `:HerdrModel [kind] [model]` — no args: pick kind, type model (empty clears); persisted in `stdpath("data")/herdr-ask/models.json`, wins over setup `models` opts |
+| switch default ask kind | `<leader>aA` / `:HerdrAgent [kind]` — picker of kinds the running herdr server supports AND installed locally (read live from the CLI), showing the current default; launches NOTHING; persisted in `kind.json` (wins over setup `kind`); `""` resets to setup |
+| set a kind's model | `<leader>am` / `:HerdrModel [kind] [model]` — no args: pick kind, type model (empty clears); persisted in `stdpath("data")/herdr-ask/models.json`, wins over setup `models` opts |
 | apply to a running agent | after saving, an idle/done same-tab agent of that kind is offered a restart: same cwd, session resumed, new model applied. Busy/blocked agents are never interrupted — the model applies to the next launch |
 
 The model reaches the agent CLI via `herdr agent start … -- <argv>` on every
@@ -226,7 +226,7 @@ pane; the restart offer is how a running agent picks it up.
 
 | what | how |
 |---|---|
-| live change feed | `<leader>hw` / `:HerdrChanges` — `<CR>` review, `e` open file, `r` mark reviewed, `d` diff review, `q` close |
+| live change feed | `<leader>aw` / `:HerdrChanges` — `<CR>` review, `e` open file, `r` mark reviewed, `d` diff review, `q` close |
 | diff review of a file | `:HerdrDiff [file]` — frozen pre-agent baseline captured at the first external change vs live file, native side-by-side; `]c`/`[c` hunks, `q` close (your own `q` mappings are restored) |
 | highlights / notifications | automatic on every external change (`+a -r`, DiffAdd/Change/Delete for 10s) |
 | unsaved buffer | never clobbered — a ⚠ conflict is recorded instead; your version is kept as the baseline |

@@ -77,20 +77,23 @@ outside herdr): >lua
       cmd = {
         "HerdrAsk", "HerdrAskNew", "HerdrChanges", "HerdrDiff",
         "HerdrComment", "HerdrComments", "HerdrSend", "HerdrSubmit", "HerdrRef",
+        "HerdrAgent", "HerdrModel",
       },
       keys = {
         { "<leader>aa", function() require("herdr-ask").ask() end, mode = "n" },
         { "<leader>aa", function() require("herdr-ask").ask({ visual = true }) end, mode = "x" },
         { "<leader>an", function() require("herdr-ask").ask({ new = true }) end, mode = "n" },
         { "<leader>an", function() require("herdr-ask").ask({ new = true, visual = true }) end, mode = "x" },
-        { "<leader>hw", "<cmd>HerdrChanges<cr>", mode = "n" },
-        { "<leader>hc", "<cmd>HerdrComment<cr>", mode = "n" },
-        { "<leader>hc", function() require("herdr-ask").comment_selection() end, mode = "x" },
-        { "<leader>hl", "<cmd>HerdrComments<cr>", mode = "n" },
-        { "<leader>hs", "<cmd>HerdrSend<cr>", mode = "n" },
-        { "<leader>hS", "<cmd>HerdrSubmit<cr>", mode = "n" },
-        { "<leader>hi", "<cmd>HerdrRef<cr>", mode = "n" },
-        { "<leader>hi", function() require("herdr-ask").ref_selection() end, mode = "x" },
+        { "<leader>aw", "<cmd>HerdrChanges<cr>", mode = "n" },
+        { "<leader>ac", "<cmd>HerdrComment<cr>", mode = "n" },
+        { "<leader>ac", function() require("herdr-ask").comment_selection() end, mode = "x" },
+        { "<leader>al", "<cmd>HerdrComments<cr>", mode = "n" },
+        { "<leader>as", "<cmd>HerdrSend<cr>", mode = "n" },
+        { "<leader>aS", "<cmd>HerdrSubmit<cr>", mode = "n" },
+        { "<leader>ai", "<cmd>HerdrRef<cr>", mode = "n" },
+        { "<leader>ai", function() require("herdr-ask").ref_selection() end, mode = "x" },
+        { "<leader>aA", "<cmd>HerdrAgent<cr>", mode = "n" },
+        { "<leader>am", "<cmd>HerdrModel<cr>", mode = "n" },
       },
       opts = { kind = "opencode" },
     }
@@ -118,7 +121,7 @@ Inside a herdr pane, in a file buffer:
 
 No agent in this project? One is launched automatically in the file's git
 root (unfocused split; your cursor stays in Neovim). While it edits files,
-watch the changes: <leader>hw opens the live feed, d on an entry opens the
+watch the changes: <leader>aw opens the live feed, d on an entry opens the
 diff review, :HerdrDiff reviews the current file directly.
 
 ==============================================================================
@@ -179,13 +182,13 @@ Set |herdr-ask-confirm| = false to skip the preview.
 6. Annotations (code review)                          *herdr-ask-annotations*
 
 The herdr-nvim review workflow, merged into herdr-ask: accumulate comments on
-code spans, then deliver them all at once. Suggested keys: <leader>hc comment,
-hl list, hs paste, hS submit, hi reference.
+code spans, then deliver them all at once. Suggested keys: <leader>ac comment,
+al list, as paste, aS submit, ai reference.
 
 COMMENTING~
-- |:HerdrComment| / <leader>hc: comment the current line; with a range
+- |:HerdrComment| / <leader>ac: comment the current line; with a range
   (:10,20HerdrComment) those lines.
-- <leader>hc in x-mode: comment the selection. Single-line charwise spans keep
+- <leader>ac in x-mode: comment the selection. Single-line charwise spans keep
   exact byte columns; the comment anchors to that substring.
 - Comments are extmark-anchored with herdr-nvim gravity rules: insertions
   above shift them, edits inside keep them, deletions collapse them. Rendered
@@ -193,18 +196,18 @@ COMMENTING~
   line. Override HerdrAskCommentSign / HerdrAskCommentLine to retheme.
 
 REVIEWING~
-|:HerdrComments| / <leader>hl lists every pending comment (file:range + text);
+|:HerdrComments| / <leader>al lists every pending comment (file:range + text);
 pick one, then Jump / Edit / Delete. Deleting also removes its decoration.
 
 DELIVERY~
-- |:HerdrSend| / <leader>hs: paste the whole numbered review list at the
+- |:HerdrSend| / <leader>as: paste the whole numbered review list at the
   agent's input cursor WITHOUT submitting (herdr pane send-text). You add
   words and press Enter yourself.
-- |:HerdrSubmit| / <leader>hS: preview, then submit the list as one prompt.
+- |:HerdrSubmit| / <leader>aS: preview, then submit the list as one prompt.
   Format: "Code review comments from my editor", numbered items with up to 3
   snippet lines each, "Please address each comment. Reply with what you
   changed per item."
-- |:HerdrRef| / <leader>hi (n and x): paste a bare `file:line[-line] ` citation
+- |:HerdrRef| / <leader>ai (n and x): paste a bare `file:line[-line] ` citation
   mid-message (trailing space, never submits). Pending comments are untouched;
   an unsaved buffer adds a warning.
 - Delivery reuses the same-tab project routing (|herdr-ask-resolution|).
@@ -394,7 +397,7 @@ gitsigns.nvim's repo watcher and live-autoread.nvim:
 - Your own saves never look external; the review baseline survives them
   (it advances only on mark reviewed — see DIFF REVIEW below).
 
-FEED — |:HerdrChanges| (suggested mapping <leader>hw)~
+FEED — |:HerdrChanges| (suggested mapping <leader>aw)~
 A live sidebar streaming every external change (time, +a -r, path; conflicts
 marked ⚠), newest first, capped at 100 entries:
     <CR>/d open the diff review for that file (fallback: open the file)

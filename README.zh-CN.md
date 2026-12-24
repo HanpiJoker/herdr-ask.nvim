@@ -35,11 +35,11 @@
 - **会话续接**：一次成功提问后，按项目记录 agent 的 session id；之后的
   提问若没有存活 agent，则恢复该会话而非从零开始（opencode/claude/codex；
   各 kind 的启动参数可覆盖）。`:HerdrAskNew` 永远全新启动。
-- **默认 kind 与模型**：`:HerdrAgent`（`<leader>hA`）切换新提问使用的
+- **默认 kind 与模型**：`:HerdrAgent`（`<leader>aA`）切换新提问使用的
   **默认** agent kind —— 选择器列出当前 herdr 服务器支持**且**你本地已
   安装的 kind，显示当前默认；**不启动任何 agent**。选择持久化到
   `kind.json`（优先于 setup 的 `kind`）；`:HerdrAgent ""` 重置回 setup
-  默认。`:HerdrModel`（`<leader>hm`）设置某 kind 的默认 model（持久化，
+  默认。`:HerdrModel`（`<leader>am`）设置某 kind 的默认 model（持久化，
   之后每次启动/续接以 `--model` 透传），并可对存活的 idle agent 以会话
   续接 + 新 model 重启；忙碌 agent 绝不打断。
 - **实时监视**：agent 编辑文件时缓冲区自动重载 —— 每目录一个 libuv
@@ -85,18 +85,18 @@ local inside_herdr = vim.env.HERDR_ENV == "1"
     { "<leader>aa", function() require("herdr-ask").ask({ visual = true }) end, mode = "x" },
     { "<leader>an", function() require("herdr-ask").ask({ new = true }) end, mode = "n" },
     { "<leader>an", function() require("herdr-ask").ask({ new = true, visual = true }) end, mode = "x" },
-    { "<leader>hw", "<cmd>HerdrChanges<cr>", mode = "n" },
+    { "<leader>aw", "<cmd>HerdrChanges<cr>", mode = "n" },
     -- 批注（合并自 herdr-nvim 的工作流）
-    { "<leader>hc", "<cmd>HerdrComment<cr>", mode = "n" },
-    { "<leader>hc", function() require("herdr-ask").comment_selection() end, mode = "x" },
-    { "<leader>hl", "<cmd>HerdrComments<cr>", mode = "n" },
-    { "<leader>hs", "<cmd>HerdrSend<cr>", mode = "n" },
-    { "<leader>hS", "<cmd>HerdrSubmit<cr>", mode = "n" },
-    { "<leader>hi", "<cmd>HerdrRef<cr>", mode = "n" },
-    { "<leader>hi", function() require("herdr-ask").ref_selection() end, mode = "x" },
+    { "<leader>ac", "<cmd>HerdrComment<cr>", mode = "n" },
+    { "<leader>ac", function() require("herdr-ask").comment_selection() end, mode = "x" },
+    { "<leader>al", "<cmd>HerdrComments<cr>", mode = "n" },
+    { "<leader>as", "<cmd>HerdrSend<cr>", mode = "n" },
+    { "<leader>aS", "<cmd>HerdrSubmit<cr>", mode = "n" },
+    { "<leader>ai", "<cmd>HerdrRef<cr>", mode = "n" },
+    { "<leader>ai", function() require("herdr-ask").ref_selection() end, mode = "x" },
     -- 切换默认提问 kind / 各 kind 的 model 配置
-    { "<leader>hA", "<cmd>HerdrAgent<cr>", mode = "n" },
-    { "<leader>hm", "<cmd>HerdrModel<cr>", mode = "n" },
+    { "<leader>aA", "<cmd>HerdrAgent<cr>", mode = "n" },
+    { "<leader>am", "<cmd>HerdrModel<cr>", mode = "n" },
   },
   opts = { kind = "opencode" },
 }
@@ -164,12 +164,12 @@ claude `/name`（嵌套 `team:review`）与 `/skill-id`、codex
 
 | 场景 | 操作 |
 |---|---|
-| 批注行 / 范围 | `<leader>hc` / `:HerdrComment` / `:10,20HerdrComment` |
-| 批注选区 | `<leader>hc`（x 模式）—— 单行字符选区保留精确列号 |
-| 查看列表 | `<leader>hl` / `:HerdrComments` —— 选中一条 → 跳转 / 编辑 / 删除 |
-| 贴入不提交 | `<leader>hs` / `:HerdrSend` —— 编号评审清单落在 agent 输入光标处；你自己补充措辞并按回车 |
-| 提交评审 | `<leader>hS` / `:HerdrSubmit` —— 先预览，然后一份带代码片段的编号清单 |
-| 引用位置 | `<leader>hi` / `:HerdrRef`（n 与 x）—— 消息中途贴入 `file:line[-line] `，绝不提交 |
+| 批注行 / 范围 | `<leader>ac` / `:HerdrComment` / `:10,20HerdrComment` |
+| 批注选区 | `<leader>ac`（x 模式）—— 单行字符选区保留精确列号 |
+| 查看列表 | `<leader>al` / `:HerdrComments` —— 选中一条 → 跳转 / 编辑 / 删除 |
+| 贴入不提交 | `<leader>as` / `:HerdrSend` —— 编号评审清单落在 agent 输入光标处；你自己补充措辞并按回车 |
+| 提交评审 | `<leader>aS` / `:HerdrSubmit` —— 先预览，然后一份带代码片段的编号清单 |
+| 引用位置 | `<leader>ai` / `:HerdrRef`（n 与 x）—— 消息中途贴入 `file:line[-line] `，绝不提交 |
 | 待处理计数 | `require("herdr-ask").statusline()` → `"● N"`（无批注时为 ""），供 statusline 使用 |
 
 批注以 extmark 锚定：跟随编辑移动（上方插入会推移，删除会收缩），渲染为
@@ -196,8 +196,8 @@ herdr 会话集成的 agent 不上报 id，也就不会被记录。
 
 | 场景 | 操作 |
 |---|---|
-| 切换默认提问 kind | `<leader>hA` / `:HerdrAgent [kind]` —— 选择器列出当前 herdr 服务器支持**且**本地已安装的 kind（运行时从 CLI 读取），显示当前默认；**不启动任何 agent**；持久化到 `kind.json`（优先于 setup 的 `kind`）；`""` 重置回 setup |
-| 设置某 kind 的 model | `<leader>hm` / `:HerdrModel [kind] [model]` —— 无参数：先选 kind 再输入 model（留空清除）；持久化在 `stdpath("data")/herdr-ask/models.json`，优先于 setup 的 `models` 配置 |
+| 切换默认提问 kind | `<leader>aA` / `:HerdrAgent [kind]` —— 选择器列出当前 herdr 服务器支持**且**本地已安装的 kind（运行时从 CLI 读取），显示当前默认；**不启动任何 agent**；持久化到 `kind.json`（优先于 setup 的 `kind`）；`""` 重置回 setup |
+| 设置某 kind 的 model | `<leader>am` / `:HerdrModel [kind] [model]` —— 无参数：先选 kind 再输入 model（留空清除）；持久化在 `stdpath("data")/herdr-ask/models.json`，优先于 setup 的 `models` 配置 |
 | 应用到运行中的 agent | 保存后，同 tab 该 kind 的 idle/done agent 会被询问是否重启：保持原 cwd、续接会话、应用新 model。忙碌/阻塞的 agent 绝不打断 —— 新 model 在下次启动时生效 |
 
 model 通过 `herdr agent start … -- <参数>` 在该 kind 每次启动/续接时透传
@@ -210,7 +210,7 @@ model 通过 `herdr agent start … -- <参数>` 在该 kind 每次启动/续接
 
 | 场景 | 操作 |
 |---|---|
-| 实时变更流 | `<leader>hw` / `:HerdrChanges` —— `<CR>` 评审，`e` 打开文件，`r` 标记已评审，`d` 看 diff，`q` 关闭 |
+| 实时变更流 | `<leader>aw` / `:HerdrChanges` —— `<CR>` 评审，`e` 打开文件，`r` 标记已评审，`d` 看 diff，`q` 关闭 |
 | 单文件 diff 评审 | `:HerdrDiff [file]` —— 首次外部变更时捕获的冻结 agent 前基线 vs 当前文件，原生并排；`]c`/`[c` 跳 hunk，`q` 关闭（你自己的 `q` 映射会被还原） |
 | 高亮 / 通知 | 每次外部变更自动触发（`+a -r`，DiffAdd/Change/Delete 持续 10 秒） |
 | 未保存缓冲区 | 绝不覆盖 —— 改为记录一条 ⚠ 冲突，你的版本保留为基线 |
