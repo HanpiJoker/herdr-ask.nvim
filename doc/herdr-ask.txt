@@ -19,6 +19,8 @@ CONTENTS                                                  *herdr-ask-contents*
    14. Tests ............................. |herdr-ask-tests|
    15. AI development .................... |herdr-ask-ai|
 
+    Diagnostics (:checkhealth) ........... |herdr-ask-health|
+
 ==============================================================================
 1. Introduction                                                  *herdr-ask*
 
@@ -324,6 +326,12 @@ herdr-ask-on_foreign  see |herdr-ask-on_foreign| (policies section).
 
 ==============================================================================
 13. Troubleshooting                                 *herdr-ask-troubleshooting*
+
+Run `:checkhealth herdr-ask` first.                       *herdr-ask-health*
+It checks the herdr environment (HERDR_ENV, pane/tab/workspace ids), Neovim
+>= 0.11, the herdr CLI (presence, version >= 0.7.5, server reachability),
+git, fs_event availability and the active watch backend, and validates your
+configuration. Common findings:
 
 "not inside a herdr pane"~
     The plugin is inert unless HERDR_ENV=1. Launch nvim inside a herdr pane.

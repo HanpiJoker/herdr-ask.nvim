@@ -41,6 +41,11 @@ local function cfg()
 	return config
 end
 
+-- Current config without initializing (nil before setup); used by checkhealth.
+function M.get_config()
+	return config
+end
+
 local function notify(msg, level)
 	vim.notify("herdr-ask: " .. msg, level or vim.log.levels.INFO)
 end

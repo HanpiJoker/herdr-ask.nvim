@@ -142,6 +142,50 @@ local h3 = watch.diff_hunks({ "a", "b", "c" }, { "a", "c" })
 check("diff delete", #h3 == 1 and h3[1].kind == "delete", vim.inspect(h3))
 check("diff identical", #watch.diff_hunks({ "a" }, { "a" }) == 0)
 
+-- checkhealth: report renders; environment error outside herdr; bad config flagged
+do
+	local ask = require("herdr-ask")
+	check("get_config nil before setup", ask.get_config() == nil)
+	-- checkhealth discovers lua/*/health.lua via 'runtimepath', not package.path
+	vim.opt.runtimepath:prepend(root)
+	local function report(marker)
+		vim.cmd("checkhealth herdr-ask")
+		local text -- written asynchronously into a health:// buffer; wait for
+		-- content only THIS run produces (a reused buffer may still hold the
+		-- previous report when the command returns).
+		vim.wait(5000, function()
+			for _, b in ipairs(vim.api.nvim_list_bufs()) do
+				if vim.api.nvim_buf_get_name(b) == "health://" then
+					local t = table.concat(vim.api.nvim_buf_get_lines(b, 0, -1, false), "\n")
+					if t:find(marker, 1, true) then
+						text = t
+					end
+				end
+			end
+			return text ~= nil
+		end, 50)
+		return text or ""
+	end
+	local r1 = report("Configuration")
+	check(
+		"health report sections",
+		r1:find("herdr environment", 1, true) ~= nil
+			and r1:find("herdr CLI", 1, true) ~= nil
+			and r1:find("File watch", 1, true) ~= nil
+			and r1:find("Configuration", 1, true) ~= nil
+	)
+	if vim.env.HERDR_ENV == "1" then
+		check("health clean inside herdr", r1:find("ERROR", 1, true) == nil, r1)
+	else
+		check("health flags outside herdr", r1:find("HERDR_ENV is not 1", 1, true) ~= nil, r1)
+	end
+	ask.setup({ watch = { enabled = false }, on_busy = "bogus" })
+	local r2 = report("on_busy=bogus")
+	check("health flags invalid option", r2:find("invalid option on_busy=bogus", 1, true) ~= nil, r2)
+	check("get_config after setup", ask.get_config() ~= nil)
+	ask.setup({ watch = { enabled = false } }) -- reset to defaults for later tests
+end
+
 -- x-mode mapping regression: Lua-callback mappings run while Visual mode is
 -- still active, and '< / '> are only committed when it ends — ask() used to
 -- capture the PREVIOUS selection (or none, on the first use). It must end

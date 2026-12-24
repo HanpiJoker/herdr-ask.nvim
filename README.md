@@ -203,6 +203,13 @@ live experiments before acceptance:
   fallback under real inotify exhaustion, `on_busy=new/queue` against genuinely
   busy agents, `:HerdrDiff` under a real interactive UI.
 
+## Diagnostics
+
+`:checkhealth herdr-ask` checks the herdr environment (`HERDR_ENV`, pane/tab/
+workspace ids), Neovim >= 0.11, the herdr CLI (presence, version >= 0.7.5,
+server reachability), git, fs_event availability and the active watch backend,
+and validates your configuration.
+
 ## Tests
 
 ```sh
