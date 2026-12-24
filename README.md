@@ -16,6 +16,11 @@ from Neovim, into real herdr panes.
 - **Payload**: `path:line[:col-col]` reference + exact selection in a fence +
   unsaved-buffer note + `repo @ branch`; preview float before submit
   (`<CR>`/`y` send, `e` edit message, `q` cancel).
+- **Live watch**: buffers auto-reload while agents edit (500ms mtime poll,
+  atomic-write safe); changed lines highlighted via `vim.diff`, `+a -r`
+  notifications, gitsigns refresh; `:HerdrChanges` streams a live change feed
+  (`<CR>` jumps to the first changed line). Unsaved buffers are never
+  clobbered — conflicts are flagged instead.
 
 Agents run in herdr panes, not inside Neovim terminals, so herdr keeps full
 lifecycle visibility. Pure Lua, no dependencies; refuses to act outside
@@ -56,12 +61,14 @@ same muscle memory works in both worlds.
 | `on_busy` | `"ask"` | no ready agent: `ask` \| `new` \| `queue` |
 | `on_foreign` | `"new"` | no agent in this project: `new` \| `ask` |
 | `wait_timeout` | `60000` | idle wait after `agent_not_ready` |
+| `watch` | `{enabled=true, interval=500, highlight_ms=10000, notify=true, feed_width=48}` | live file sync + change visibility |
 
 ## Tests
 
 ```sh
 nvim -l tests/run.lua    # headless unit tests (pure logic)
-# live end-to-end inside a herdr pane (creates a real agent pane; close it after):
+nvim -l tests/watch.lua  # live watch integration (reload/highlight/conflict/feed)
+# live end-to-end inside a herdr pane (creates real agent panes; close them after):
 nvim --headless -l tests/e2e.lua
 ```
 

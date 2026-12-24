@@ -12,6 +12,10 @@ vim.api.nvim_create_user_command("HerdrAsk", function(o)
 	require("herdr-ask").ask(o.range > 0 and { range = { o.line1, o.line2 } } or {})
 end, { range = true, desc = "Ask a herdr agent about the current line / range" })
 
+vim.api.nvim_create_user_command("HerdrChanges", function()
+	require("herdr-ask.watch").toggle_feed()
+end, { desc = "Toggle the live feed of external (agent) file changes" })
+
 vim.api.nvim_create_user_command("HerdrAskNew", function(o)
 	require("herdr-ask").ask({
 		new = true,

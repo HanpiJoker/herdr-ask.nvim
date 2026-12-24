@@ -55,12 +55,31 @@ lazy.nvim (gate on herdr so avante.nvim can own <leader>a outside herdr): >lua
       opts = { kind = "opencode" },
     }
 <
+LIVE FILE WATCH                                        *herdr-ask-watch*
+
+While agents edit files on disk, nvim stays in sync and the changes are
+visible (enabled by default, `opts.watch`):
+
+- Loaded file buffers are polled (500ms) and reloaded automatically when the
+  file changes — including atomic writes/renames. A buffer with unsaved edits
+  is never clobbered: a conflict entry is recorded and warned instead.
+- On each reload the pre/post contents are diffed: added/changed/deleted lines
+  are highlighted (DiffAdd/DiffChange/DiffDelete, fading after 10s), a
+  notification summarizes `+a -r path`, and gitsigns is refreshed.
+- |:HerdrChanges| (mapped to <leader>hw in the reference setup) toggles a live
+  sidebar streaming every external change (time, +a -r, path; conflicts marked
+  ⚠). <CR> opens the file at the first changed line, q closes.
+
+For hunk-level review use gitsigns (]c/[c navigation, preview); for full
+agent-diff review/staging/commit see herdr-gitview.
+
 COMMANDS                                                 *herdr-ask-commands*
 
 :HerdrAsk               Ask about the current line; with a range (:10,20HerdrAsk)
                         about those lines. Resolves an existing agent, launches
                         a new one when the workspace has none.
 :HerdrAskNew [kind]     Always launch a new agent (default kind from opts.kind).
+:HerdrChanges           Toggle the live external-change feed.
 
 LUA API                                                     *herdr-ask-api*
 
@@ -84,6 +103,13 @@ CONFIG                                                   *herdr-ask-config*
       on_busy = "ask",       -- no ready agent: ask | new | queue
       on_foreign = "new",    -- no agent in this project: new | ask
       wait_timeout = 60000,  -- idle wait after agent_not_ready
+      watch = {
+        enabled = true,      -- live-sync buffers while agents edit
+        interval = 500,      -- mtime poll (ms)
+        highlight_ms = 10000,-- changed-line highlight lifetime
+        notify = true,       -- +a -r notification per change
+        feed_width = 48,     -- :HerdrChanges sidebar width
+      },
     }
 <
 NOTES                                                     *herdr-ask-notes*

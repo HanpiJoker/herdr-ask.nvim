@@ -19,12 +19,22 @@ local defaults = {
 	on_busy = "ask", -- when no agent is ready: ask (picker) | new (launch) | queue (send anyway)
 	on_foreign = "new", -- when no agent works in this project: new (launch) | ask (picker incl. foreign)
 	wait_timeout = 60000, -- wait for idle after agent_not_ready
+	watch = {
+		enabled = true, -- live-sync buffers while agents edit files on disk
+		interval = 500, -- mtime poll interval (ms)
+		highlight_ms = 10000, -- changed-line highlight lifetime
+		notify = true, -- notify +a -r on each external change
+		feed_width = 48, -- :HerdrChanges sidebar width
+	},
 }
 
 local config
 
 function M.setup(opts)
 	config = vim.tbl_deep_extend("force", defaults, opts or {})
+	if vim.env.HERDR_ENV == "1" and config.watch.enabled then
+		require("herdr-ask.watch").setup(config.watch)
+	end
 end
 
 local function cfg()

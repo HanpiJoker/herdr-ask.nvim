@@ -112,6 +112,16 @@ check("no match empty cwd", not context.project_match(root .. "/README.md", info
 check("non-repo containment", context.project_match("/tmp/x/f.txt", nil, "/tmp/x"))
 check("non-repo sibling no match", not context.project_match("/tmp/x/f.txt", nil, "/tmp/y"))
 
+-- diff hunks (watch visibility)
+local watch = require("herdr-ask.watch")
+local h1 = watch.diff_hunks({ "a", "b", "c" }, { "a", "B", "c" })
+check("diff change", #h1 == 1 and h1[1].kind == "change" and h1[1].l1 == 2 and h1[1].l2 == 2, vim.inspect(h1))
+local h2 = watch.diff_hunks({ "a", "c" }, { "a", "b", "c" })
+check("diff add", #h2 == 1 and h2[1].kind == "add" and h2[1].l1 == 2, vim.inspect(h2))
+local h3 = watch.diff_hunks({ "a", "b", "c" }, { "a", "c" })
+check("diff delete", #h3 == 1 and h3[1].kind == "delete", vim.inspect(h3))
+check("diff identical", #watch.diff_hunks({ "a" }, { "a" }) == 0)
+
 print(failures == 0 and "ALL PASS" or (failures .. " FAILURES"))
 if failures > 0 then
 	vim.cmd("cquit 1")
