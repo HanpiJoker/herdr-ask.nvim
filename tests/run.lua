@@ -70,6 +70,11 @@ check("unique_name first free", herdr.unique_name(list, "ask") == "ask-2", herdr
 check("unique_name empty list", herdr.unique_name({}, "ask") == "ask-1")
 local un = herdr.unique_name({}, "ask")
 check("unique_name pattern", un:match("^[a-z][a-z0-9_-]*$") ~= nil and #un <= 32, un)
+check("unique_name skips in-flight reservations", herdr.unique_name({}, "ask", { ["ask-1"] = true }) == "ask-2")
+check(
+	"unique_name reservations + live names",
+	herdr.unique_name({ { name = "ask-2" } }, "ask", { ["ask-1"] = true }) == "ask-3"
+)
 
 -- capture: current line in a scratch buffer
 local buf = vim.api.nvim_create_buf(true, true)
@@ -99,6 +104,16 @@ check(
 	vim.inspect(cs)
 )
 
+-- multiline charwise collapses to whole lines (herdr-nvim semantics: columns
+-- only describe single-line spans; a 3-line selection must not claim :3-5)
+vim.api.nvim_buf_set_mark(buf, "<", 1, 2, {})
+vim.api.nvim_buf_set_mark(buf, ">", 3, 1, {})
+local ms = context.visual_span("v")
+check("visual multiline charwise -> whole lines", ms and ms.cols == nil and ms.l1 == 1 and ms.l2 == 3, vim.inspect(ms))
+local mctx = { path = "/a/b/c.lua", ft = "", l1 = 10, l2 = 12, cols = { 2, 5 }, text = { "x", "y", "z" } }
+local _, mloc = context.payload(mctx, nil, "/a/b", nil)
+check("payload multiline drops cols", mloc == "c.lua:10-12", mloc)
+
 vim.api.nvim_buf_delete(buf, { force = true })
 
 -- project match (uses the plugin's own git repo)
@@ -111,6 +126,11 @@ check("no match foreign dir", not context.project_match(root .. "/README.md", in
 check("no match empty cwd", not context.project_match(root .. "/README.md", info.root, ""))
 check("non-repo containment", context.project_match("/tmp/x/f.txt", nil, "/tmp/x"))
 check("non-repo sibling no match", not context.project_match("/tmp/x/f.txt", nil, "/tmp/y"))
+-- git_root cache: definitive results repeat identically (repo + non-repo)
+check("git_root repo", context.git_root(root) == root, tostring(context.git_root(root)))
+check("git_root repo cached repeat", context.git_root(root) == root)
+check("git_root non-repo", context.git_root("/tmp") == nil, tostring(context.git_root("/tmp")))
+check("git_root non-repo cached repeat", context.git_root("/tmp") == nil)
 
 -- diff hunks (watch visibility)
 local watch = require("herdr-ask.watch")
@@ -121,6 +141,59 @@ check("diff add", #h2 == 1 and h2[1].kind == "add" and h2[1].l1 == 2, vim.inspec
 local h3 = watch.diff_hunks({ "a", "b", "c" }, { "a", "c" })
 check("diff delete", #h3 == 1 and h3[1].kind == "delete", vim.inspect(h3))
 check("diff identical", #watch.diff_hunks({ "a" }, { "a" }) == 0)
+
+-- x-mode mapping regression: Lua-callback mappings run while Visual mode is
+-- still active, and '< / '> are only committed when it ends — ask() used to
+-- capture the PREVIOUS selection (or none, on the first use). It must end
+-- Visual mode before capturing. Real key sequence via an x-mode mapping.
+do
+	local ask = require("herdr-ask")
+	local captured = {}
+	local saved = { route = ask._route, input = vim.ui.input, env = vim.env.HERDR_ENV }
+	vim.env.HERDR_ENV = "1"
+	ask._route = function(_, c)
+		captured[#captured + 1] = c
+	end
+	vim.ui.input = function(_, cb)
+		cb("q")
+	end
+	local vbuf = vim.api.nvim_create_buf(true, true)
+	vim.api.nvim_set_current_buf(vbuf)
+	vim.api.nvim_buf_set_name(vbuf, "/tmp/herdr-ask-visual.lua")
+	vim.api.nvim_buf_set_lines(vbuf, 0, -1, false, { "alpha", "bravo charlie", "delta", "echo" })
+	-- same shape as the README's x-mode keys: a Lua callback calling ask()
+	vim.keymap.set("x", "<F13>", function()
+		ask.ask({ visual = true })
+	end, { buffer = vbuf })
+	local function press(keys)
+		-- translate <...> notation first: feedkeys' "t" flag does not do it
+		vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys .. "<F13>", true, false, true), "x", false)
+	end
+	vim.api.nvim_win_set_cursor(0, { 2, 0 })
+	press("v2l") -- "bra"
+	check(
+		"x-mapping: first selection captured",
+		captured[1] and captured[1].l1 == 2 and captured[1].cols[1] == 0 and table.concat(captured[1].text) == "bra",
+		vim.inspect(captured[1])
+	)
+	vim.api.nvim_win_set_cursor(0, { 4, 1 })
+	press("v2l") -- "cho"
+	check(
+		"x-mapping: second selection not stale",
+		captured[2] and captured[2].l1 == 4 and table.concat(captured[2].text) == "cho",
+		vim.inspect(captured[2])
+	)
+	vim.api.nvim_win_set_cursor(0, { 2, 0 })
+	press("Vj") -- lines 2-3
+	check(
+		"x-mapping: linewise 2-3",
+		captured[3] and captured[3].l1 == 2 and captured[3].l2 == 3 and captured[3].cols == nil and #captured[3].text == 2,
+		vim.inspect(captured[3])
+	)
+	check("x-mapping: leaves normal mode", vim.fn.mode() == "n", vim.fn.mode())
+	ask._route, vim.ui.input, vim.env.HERDR_ENV = saved.route, saved.input, saved.env
+	vim.api.nvim_buf_delete(vbuf, { force = true })
+end
 
 print(failures == 0 and "ALL PASS" or (failures .. " FAILURES"))
 if failures > 0 then

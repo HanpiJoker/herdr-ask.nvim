@@ -19,10 +19,14 @@ local function fail(name, r, decoded)
 	vim.notify("herdr-ask: " .. name .. ": " .. (msg or ("exit " .. tostring(r.code))), vim.log.levels.ERROR)
 end
 
--- run(argv, on_ok, on_err): callbacks run scheduled on the main loop.
+-- run(argv, on_ok, on_err, opts): callbacks run scheduled on the main loop.
 -- on_ok(result_table); on_err(raw_result, decoded_json_or_nil).
-function M.run(argv, on_ok, on_err)
-	local name = table.concat(argv, " ")
+-- opts.quiet: skip the default error notification (caller handles the error,
+-- e.g. the expected agent_not_ready during launch).
+function M.run(argv, on_ok, on_err, opts)
+	-- First three words only: a failed `prompt` must not dump the payload.
+	local name = table.concat(argv, " ", 1, math.min(3, #argv))
+	local quiet = opts and opts.quiet
 	local ok_sys, err = pcall(vim.system, argv, { text = true }, function(r)
 		vim.schedule(function()
 			local decoded
@@ -33,7 +37,9 @@ function M.run(argv, on_ok, on_err)
 				end
 			end
 			if r.code ~= 0 then
-				fail(name, r, decoded)
+				if not quiet then
+					fail(name, r, decoded)
+				end
 				if on_err then
 					on_err(r, decoded)
 				end
@@ -52,7 +58,9 @@ function M.run(argv, on_ok, on_err)
 	if not ok_sys then
 		vim.notify("herdr-ask: cannot run herdr CLI: " .. tostring(err), vim.log.levels.ERROR)
 		if on_err then
-			on_err({ code = -1, stderr = tostring(err) }, nil)
+			vim.schedule(function()
+				on_err({ code = -1, stderr = tostring(err) }, nil)
+			end)
 		end
 	end
 end
@@ -110,13 +118,17 @@ function M.ready(list)
 	end, list)
 end
 
--- First free "<prefix>-<n>" among live agent names.
-function M.unique_name(agents, prefix)
+-- First free "<prefix>-<n>" among live agent names and in-flight reservations
+-- (`reserved` set: concurrent launches must not allocate the same name).
+function M.unique_name(agents, prefix, reserved)
 	local taken = {}
 	for _, a in ipairs(agents or {}) do
 		if a.name then
 			taken[a.name] = true
 		end
+	end
+	for n in pairs(reserved or {}) do
+		taken[n] = true
 	end
 	local i = 1
 	while taken[prefix .. "-" .. i] do
@@ -144,14 +156,15 @@ function M.split(opts, cb)
 	end)
 end
 
--- cb(true) on ready; cb(false, decoded_error) otherwise (agent_not_ready keeps
--- the name reserved for wait/prompt).
+-- cb(true, nil) on ready; cb(false, error_code) otherwise. agent_not_ready
+-- keeps the name reserved for wait/prompt; it is an expected flow step, so the
+-- default error notification is suppressed (the caller decides what to show).
 function M.start(name, kind, pane_id, cb)
 	M.run({ "herdr", "agent", "start", name, "--kind", kind, "--pane", pane_id }, function()
 		cb(true, nil)
 	end, function(_, decoded)
-		cb(false, decoded)
-	end)
+		cb(false, decoded and decoded.error and decoded.error.code or "")
+	end, { quiet = true })
 end
 
 function M.wait_idle(name, timeout_ms, cb)
@@ -159,6 +172,19 @@ function M.wait_idle(name, timeout_ms, cb)
 		cb(true)
 	end, function()
 		cb(false)
+	end, { quiet = true })
+end
+
+-- Close a pane (cleanup of a split whose launch aborted); cb(ok|nil).
+function M.pane_close(pane_id, cb)
+	M.run({ "herdr", "pane", "close", pane_id }, function()
+		if cb then
+			cb(true)
+		end
+	end, function()
+		if cb then
+			cb(false)
+		end
 	end)
 end
 

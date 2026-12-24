@@ -17,8 +17,9 @@ from Neovim, into real herdr panes.
 - **Delegate**: no agent fits, or `:HerdrAskNew [kind]` → unfocused split in the
   file's git root → `herdr agent start` with a unique name → `herdr agent prompt`
   (flow from [herdr-context](https://github.com/makyinmars/herdr-context.nvim)).
-- **Payload**: `path:line[:col-col]` reference + exact selection in a fence +
-  unsaved-buffer note + `repo @ branch`; preview float before submit
+- **Payload**: `path:line[-line][:col-col]` reference (columns for single-line
+  charwise spans; multiline selections send whole lines) + exact selection in a
+  fence + unsaved-buffer note + `repo @ branch`; preview float before submit
   (`<CR>`/`y` send, `e` edit message, `q` cancel).
 - **Live watch**: buffers auto-reload while agents edit — one libuv `fs_event`
   per directory (gitsigns/live-autoread pattern), stat-fingerprint filtered,
@@ -34,8 +35,8 @@ lifecycle visibility. Pure Lua, no dependencies; refuses to act outside
 
 ## Requirements
 
-- Neovim >= 0.10 (`getregionpos`; 0.11+ recommended)
-- [herdr](https://herdr.dev/tui/) TUI with the `herdr` CLI in `$PATH`
+- Neovim >= 0.11 (`getregionpos`, `vim.fs.relpath`)
+- [herdr](https://herdr.dev/tui/) TUI >= 0.7.5 with the `herdr` CLI in `$PATH`
 - Neovim launched **inside a herdr pane** (`HERDR_ENV=1`); the plugin is inert
   outside herdr
 
@@ -58,6 +59,7 @@ local inside_herdr = vim.env.HERDR_ENV == "1"
     { "<leader>aa", function() require("herdr-ask").ask({ visual = true }) end, mode = "x" },
     { "<leader>an", function() require("herdr-ask").ask({ new = true }) end, mode = "n" },
     { "<leader>an", function() require("herdr-ask").ask({ new = true, visual = true }) end, mode = "x" },
+    { "<leader>hw", "<cmd>HerdrChanges<cr>", mode = "n" },
   },
   opts = { kind = "opencode" },
 }
@@ -94,7 +96,7 @@ use({ "HanpiJoker/herdr-ask.nvim", config = function() require("herdr-ask").setu
 | `on_busy` | `"ask"` | no ready agent: `ask` \| `new` \| `queue` |
 | `on_foreign` | `"new"` | no agent in this project: `new` \| `ask` |
 | `wait_timeout` | `60000` | idle wait after `agent_not_ready` |
-| `watch` | `{enabled=true, debounce_ms=150, interval=500, highlight_ms=10000, notify=true, feed_width=48}` | live file sync + change visibility + diff review |
+| `watch` | `{enabled=true, debounce_ms=150, interval=500, highlight_ms=10000, notify=true, feed_width=48, autoread=true}` | live file sync + change visibility + diff review |
 
 ## Tests
 

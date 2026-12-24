@@ -40,16 +40,35 @@ function M.visual_span(mode)
 	end
 	local first, last = pos[1], pos[#pos]
 	local span = { l1 = first[1][2], l2 = last[2][2], mode = mode, exclusive = opts.exclusive }
-	if mode == "v" then
+	-- herdr-nvim semantics: columns only describe a single-line span; a
+	-- multiline charwise selection collapses to whole lines (file:l1-l2).
+	if mode == "v" and span.l1 == span.l2 then
 		local c1 = regionpos_byte(span.l1, first[1][3])
 		local c2 = end_exclusive(span.l2, regionpos_byte(span.l2, last[2][3]))
-		local whole = span.l1 == span.l2
-			and (c2 <= c1 or (c1 == 0 and c2 >= #line_text(span.l1)))
+		local whole = c2 <= c1 or (c1 == 0 and c2 >= #line_text(span.l1))
 		if not whole then
 			span.cols = { c1, c2 }
 		end
 	end
 	return span
+end
+
+-- True while Visual (or Select) mode is active. Lua-callback mappings in
+-- x-mode run before Visual mode ends, so '< / '> are not committed yet.
+function M.visual_active()
+	local m = vim.fn.mode()
+	return m == "v" or m == "V" or m == "\22" or m == "s" or m == "S" or m == "\19"
+end
+
+-- End Visual mode now. This commits the selection to the '< / '> marks (read
+-- by visual_span) and restores Normal-mode keys for the prompt and the
+-- preview float. ":normal!" is not usable here: from inside a <Cmd> callback
+-- it leaks the pending typeahead into the buffer. Flags "nx": execute
+-- immediately without remapping (a user's Visual-mode <Esc> mapping must not
+-- swallow the exit). Note: "x" also drains pending typeahead as Normal-mode
+-- keys — the least-bad option given the :normal! leak.
+function M.exit_visual()
+	vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "nx", false)
 end
 
 -- Capture context from the current buffer.
@@ -107,12 +126,25 @@ function M.shorten(path, base)
 end
 
 -- Git root of a directory (sync; local and fast). nil outside a repo.
+-- Cached per directory: roots don't move mid-session, and routing calls this
+-- once per candidate agent. Only definitive results are memoized — a timeout
+-- (code 124) may be a slow repo, not an absent one.
+local root_cache = {}
 function M.git_root(dir)
+	local c = root_cache[dir]
+	if c ~= nil then
+		return c or nil
+	end
 	local ok, r = pcall(function()
 		return vim.system({ "git", "-C", dir, "rev-parse", "--show-toplevel" }, { text = true }):wait(2000)
 	end)
 	if ok and r.code == 0 then
-		return vim.trim(r.stdout)
+		local root = vim.trim(r.stdout)
+		root_cache[dir] = root
+		return root
+	end
+	if ok and r.code == 128 then
+		root_cache[dir] = false -- definitive "not a repository" (locale-independent)
 	end
 	return nil
 end
@@ -122,20 +154,23 @@ local function within(path, dir)
 end
 
 -- Does an agent at `cwd` share the current file's project?
--- Same git root (covers repo subdirectories), or the file lives inside the
--- agent's cwd. A foreign cwd means a different session context: targeting it
--- would mix topics and misplace references.
+-- The file lives inside the agent's cwd (cheap string check, no subprocess),
+-- or both share a git root (covers repo subdirectories). A foreign cwd means a
+-- different session context: targeting it would mix topics and misplace
+-- references.
 function M.project_match(path, root, cwd)
 	if not cwd or cwd == "" then
 		return false
 	end
-	if root and M.git_root(cwd) == root then
+	if within(path, cwd) then
 		return true
 	end
-	return within(path, cwd)
+	return root ~= nil and M.git_root(cwd) == root
 end
 
--- Git root/branch for a file. nil outside a repo.
+-- Git root/branch for a file. nil outside a repo. Root and branch are queried
+-- separately on purpose: a combined `rev-parse --show-toplevel --abbrev-ref
+-- HEAD` fails in a repo with no commits, where root-only still succeeds.
 function M.git_info(path)
 	local dir = vim.fs.dirname(path)
 	local root = M.git_root(dir)
@@ -152,15 +187,16 @@ function M.git_info(path)
 	}
 end
 
--- Working directory for a new agent pane.
-function M.launch_cwd(path, policy)
+-- Working directory for a new agent pane. `git` may carry a precomputed
+-- git_info to avoid recomputation.
+function M.launch_cwd(path, policy, git)
 	if policy == "file_dir" then
 		return vim.fs.dirname(path)
 	end
 	if policy == "cwd" then
 		return vim.uv.cwd()
 	end
-	local info = M.git_info(path)
+	local info = git or M.git_info(path)
 	return info and info.root or vim.fs.dirname(path)
 end
 
@@ -168,7 +204,7 @@ end
 function M.payload(ctx, message, agent_cwd, git)
 	local ref = M.shorten(ctx.path, agent_cwd)
 	local loc
-	if ctx.cols then
+	if ctx.cols and ctx.l1 == ctx.l2 then
 		loc = string.format("%s:%d:%d-%d", ref, ctx.l1, ctx.cols[1] + 1, ctx.cols[2])
 	elseif ctx.l1 == ctx.l2 then
 		loc = string.format("%s:%d", ref, ctx.l1)

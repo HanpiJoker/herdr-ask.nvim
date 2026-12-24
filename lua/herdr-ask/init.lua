@@ -19,17 +19,13 @@ local defaults = {
 	on_busy = "ask", -- when no agent is ready: ask (picker) | new (launch) | queue (send anyway)
 	on_foreign = "new", -- when no agent works in this project: new (launch) | ask (picker incl. foreign)
 	wait_timeout = 60000, -- wait for idle after agent_not_ready
-	watch = {
-		enabled = true, -- live-sync buffers while agents edit files on disk
-		debounce_ms = 150, -- trailing debounce for fs_event bursts
-		interval = 500, -- fs_poll fallback interval (ms)
-		highlight_ms = 10000, -- changed-line highlight lifetime
-		notify = true, -- notify +a -r on each external change
-		feed_width = 48, -- :HerdrChanges sidebar width
-	},
+	-- Watch tuning defaults live in watch.setup (single source); only the
+	-- enable switch is needed here.
+	watch = { enabled = true },
 }
 
 local config
+local pending_names = {} -- in-flight launch reservations (concurrent asks)
 
 function M.setup(opts)
 	config = vim.tbl_deep_extend("force", defaults, opts or {})
@@ -60,6 +56,12 @@ function M.ask(opts)
 	if vim.env.HERDR_ENV ~= "1" then
 		notify("not inside a herdr pane", vim.log.levels.WARN)
 		return
+	end
+	-- x-mode mappings call this while Visual mode is still active, and '< / '>
+	-- are only committed when it ends: read them now and the PREVIOUS
+	-- selection is what gets sent. End Visual mode first.
+	if opts.visual and context.visual_active() then
+		context.exit_visual()
 	end
 	local ctx, err = context.capture(opts)
 	if not ctx then
@@ -101,8 +103,10 @@ function M._route(opts, ctx, msg)
 			return
 		end
 		-- Project-scoped: an agent in another repo/directory has a different
-		-- session context; sending there pollutes both sides.
+		-- session context; sending there pollutes both sides. Git info is
+		-- computed once per ask and threaded through ctx.git.
 		local git = context.git_info(ctx.path)
+		ctx.git = git
 		local root = git and git.root or nil
 		local mine = vim.tbl_filter(function(a)
 			return context.project_match(ctx.path, root, a.cwd)
@@ -132,7 +136,12 @@ function M._route(opts, ctx, msg)
 		if policy == "new" then
 			M._launch(opts, ctx, msg)
 		elseif policy == "queue" then
-			local a = herdr.resolve(mine)
+			-- blocked agents refuse prompts; never auto-pick one (the typed
+			-- question would be dropped at the refusal).
+			local queueable = vim.tbl_filter(function(a)
+				return a.status ~= "blocked"
+			end, mine)
+			local a = herdr.resolve(queueable)
 			if a then
 				M._confirm_send(opts, ctx, msg, a)
 			else
@@ -177,7 +186,8 @@ function M._pick(opts, ctx, msg, list, busy)
 			if x.new then
 				return "➕ New agent…"
 			end
-			return (busy and "⏳ " or "") .. ui.display_agent(x)
+			local mark = x.status == "blocked" and "🚫 " or (busy and "⏳ " or "")
+			return mark .. ui.display_agent(x)
 		end,
 	}, function(choice)
 		if not choice then
@@ -185,6 +195,10 @@ function M._pick(opts, ctx, msg, list, busy)
 		end
 		if choice.new then
 			M._launch(opts, ctx, msg)
+		elseif choice.status == "blocked" then
+			-- Refused targets must not eat the question: offer the choice again.
+			notify(("agent %s is blocked at a dialog; pick another target"):format(choice.pane_id), vim.log.levels.WARN)
+			M._pick(opts, ctx, msg, list, busy)
 		else
 			M._confirm_send(opts, ctx, msg, choice)
 		end
@@ -194,10 +208,16 @@ end
 -- Existing agent: review payload, then submit.
 function M._confirm_send(opts, ctx, msg, agent)
 	if agent.status == "blocked" then
-		notify(("agent %s is blocked at a dialog; inspect it first"):format(agent.pane_id), vim.log.levels.WARN)
+		-- Reachable via explicit opts.target: keep the question, offer alternatives.
+		notify(("agent %s is blocked at a dialog; pick another target"):format(agent.pane_id), vim.log.levels.WARN)
+		herdr.agents(function(list)
+			if list then
+				M._pick(opts, ctx, msg, list, true)
+			end
+		end)
 		return
 	end
-	local git = context.git_info(ctx.path)
+	local git = ctx.git or context.git_info(ctx.path)
 	local payload, loc = context.payload(ctx, msg, agent.cwd, git)
 	-- Explicit cross-project send (opts.target / foreign picker): tell the
 	-- agent the file is outside its cwd, and warn in the preview.
@@ -244,11 +264,31 @@ function M._confirm_send(opts, ctx, msg, agent)
 end
 
 -- New agent: review payload, then split → start → prompt.
+-- Wait for a not-ready agent; on timeout the question is kept and a retry is
+-- offered instead of being dropped.
+local function wait_and_submit(name, kind, pane_id, payload, loc, timeout)
+	herdr.wait_idle(name, timeout, function(ok)
+		pending_names[name] = nil
+		if ok then
+			M._submit_new(name, kind, pane_id, payload, loc)
+			return
+		end
+		notify(("agent %s not ready after %ds"):format(name, math.floor(timeout / 1000)), vim.log.levels.WARN)
+		ui.select({ "Wait again", "Give up (pane stays open)" }, {
+			prompt = ("Agent %s not ready — your question is kept"):format(name),
+		}, function(choice)
+			if choice == "Wait again" then
+				wait_and_submit(name, kind, pane_id, payload, loc, timeout)
+			end
+		end)
+	end)
+end
+
 function M._launch(opts, ctx, msg)
 	local c = cfg()
 	local kind = opts.kind or c.kind
-	local cwd = context.launch_cwd(ctx.path, c.cwd)
-	local git = context.git_info(ctx.path)
+	local git = ctx.git or context.git_info(ctx.path)
+	local cwd = context.launch_cwd(ctx.path, c.cwd, git)
 	local payload, loc = context.payload(ctx, msg, cwd, git)
 	local function do_launch()
 		notify(("starting %s agent in %s …"):format(kind, cwd))
@@ -257,24 +297,34 @@ function M._launch(opts, ctx, msg)
 				return -- split already reported the error
 			end
 			herdr.agents(function(list)
-				local name = herdr.unique_name(list, "ask")
-				herdr.start(name, kind, pane_id, function(ok, err)
+				if not list then
+					-- Cannot allocate a safe name; do not leave an orphan pane.
+					notify("cannot list agents; closing the new pane", vim.log.levels.ERROR)
+					herdr.pane_close(pane_id)
+					return
+				end
+				-- Reserve the name against concurrent launches until the CLI
+				-- knows it (start success / failure resolves the reservation).
+				local name = herdr.unique_name(list, "ask", pending_names)
+				pending_names[name] = true
+				herdr.start(name, kind, pane_id, function(ok, code)
 					if ok then
+						pending_names[name] = nil
 						M._submit_new(name, kind, pane_id, payload, loc)
 						return
 					end
-					local code = err and err.error and err.error.code or ""
 					if tostring(code):find("not_ready") then
-						-- name stays reserved; wait for idle, then submit
-						herdr.wait_idle(name, c.wait_timeout, function(ok2)
-							if ok2 then
-								M._submit_new(name, kind, pane_id, payload, loc)
-							else
-								notify(("agent %s not ready; inspect pane %s"):format(name, pane_id), vim.log.levels.WARN)
-							end
-						end)
+						-- name stays reserved in the CLI; wait for idle, then submit
+						wait_and_submit(name, kind, pane_id, payload, loc, c.wait_timeout)
 					else
-						notify(("agent start failed; pane %s left open for inspection"):format(pane_id), vim.log.levels.ERROR)
+						pending_names[name] = nil
+						notify(
+							("agent start failed (%s); pane %s left open for inspection"):format(
+								code ~= "" and code or "error",
+								pane_id
+							),
+							vim.log.levels.ERROR
+						)
 					end
 				end)
 			end)

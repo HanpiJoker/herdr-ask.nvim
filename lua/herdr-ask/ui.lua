@@ -3,7 +3,7 @@
 local M = {}
 
 function M.display_agent(a)
-	return string.format("%s · %s · %s", a.kind, a.status, vim.fn.fnamemodify(a.cwd, ":t"))
+	return string.format("%s · %s · %s · %s", a.kind, a.status, a.name or a.pane_id, vim.fn.fnamemodify(a.cwd, ":t"))
 end
 
 function M.select(items, opts, on_choice)

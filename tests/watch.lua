@@ -31,9 +31,23 @@ end
 
 watch.setup({ debounce_ms = 80, interval = 150, highlight_ms = 5000, notify = true })
 check("backend is fs_event", watch.backend() == "fs_event", tostring(watch.backend()))
+check("watch commands registered", vim.api.nvim_get_commands({}).HerdrChanges ~= nil and vim.api.nvim_get_commands({}).HerdrDiff ~= nil)
 vim.wait(300, function()
 	return false
 end) -- let the baseline settle
+
+-- 0) buffer opened AFTER setup: its FIRST external edit must reload (the old
+-- code only baselined on the first fs event and silently swallowed the edit)
+local tmp_late = vim.fn.tempname() .. ".lua"
+vim.fn.writefile({ "late one", "late two" }, tmp_late)
+vim.cmd.edit(tmp_late)
+local late_buf = vim.api.nvim_get_current_buf()
+vim.fn.writefile({ "late one", "late TWO edited" }, tmp_late)
+local ok_late = vim.wait(5000, function()
+	return vim.api.nvim_buf_get_lines(late_buf, 0, -1, false)[2] == "late TWO edited"
+end, 50)
+check("first edit after late open reloaded", ok_late)
+vim.api.nvim_set_current_buf(buf)
 
 -- 1) external edit: change line 2, append line 4
 vim.fn.writefile({ "line one", "line TWO changed", "line three", "line four" }, tmp)
@@ -89,6 +103,18 @@ vim.wait(1000, function()
 	return vim.api.nvim_get_current_tabpage() == origin_tab
 end, 20)
 check("q closes review tab", vim.api.nvim_get_current_tabpage() == origin_tab)
+check("q mapping removed from file buffer", vim.tbl_isempty(vim.fn.maparg("q", "n", false, true)), vim.inspect(vim.fn.maparg("q", "n", false, true)))
+
+-- 3b) a pre-existing buffer-local q must survive the review (restored on close)
+vim.keymap.set("n", "q", function() end, { buffer = buf, desc = "user-q" })
+watch.review(buf)
+vim.api.nvim_feedkeys("q", "mx", false)
+vim.wait(1000, function()
+	return vim.api.nvim_get_current_tabpage() == origin_tab
+end, 20)
+local restored = vim.fn.maparg("q", "n", false, true)
+check("pre-existing buffer q restored", restored.desc == "user-q", vim.inspect(restored))
+vim.keymap.del("n", "q", { buffer = buf })
 
 -- 4) saving takes ownership: review baseline resets
 vim.cmd("write")
@@ -130,7 +156,9 @@ end
 watch.toggle_feed()
 
 watch.stop()
+check("watch commands removed on stop", vim.api.nvim_get_commands({}).HerdrChanges == nil and vim.api.nvim_get_commands({}).HerdrDiff == nil)
 os.remove(tmp)
+os.remove(tmp_late)
 print(failures == 0 and "WATCH ALL PASS" or (failures .. " FAILURES"))
 if failures > 0 then
 	vim.cmd("cquit 1")

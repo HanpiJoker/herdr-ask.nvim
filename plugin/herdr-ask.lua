@@ -8,18 +8,17 @@ if vim.g.loaded_herdr_ask then
 end
 vim.g.loaded_herdr_ask = true
 
+if vim.fn.has("nvim-0.11") ~= 1 then
+	vim.notify("herdr-ask: requires Neovim >= 0.11 (getregionpos, vim.fs.relpath)", vim.log.levels.ERROR)
+	return
+end
+
 vim.api.nvim_create_user_command("HerdrAsk", function(o)
 	require("herdr-ask").ask(o.range > 0 and { range = { o.line1, o.line2 } } or {})
 end, { range = true, desc = "Ask a herdr agent about the current line / range" })
 
-vim.api.nvim_create_user_command("HerdrChanges", function()
-	require("herdr-ask.watch").toggle_feed()
-end, { desc = "Toggle the live feed of external (agent) file changes" })
-
-vim.api.nvim_create_user_command("HerdrDiff", function(o)
-	local buf = o.args ~= "" and vim.fn.bufnr(o.args) or nil
-	require("herdr-ask.watch").review(buf ~= -1 and buf or nil)
-end, { nargs = "?", complete = "file", desc = "Review agent changes to a file as a native diff" })
+-- :HerdrChanges / :HerdrDiff are registered by watch.setup (and removed by
+-- watch.stop): they only work while the watch is enabled.
 
 vim.api.nvim_create_user_command("HerdrAskNew", function(o)
 	require("herdr-ask").ask({

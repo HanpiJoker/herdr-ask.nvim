@@ -73,6 +73,17 @@ require("herdr-ask").ask({})
 assert(wait_for("sent README.md:5"), "picker-path send failed: " .. vim.inspect(messages))
 print("PASS picker resolution send")
 
+-- 3b) real x-mode mapping path: the mapping runs while Visual mode is still
+-- active; the charwise selection must arrive as an exact column reference
+messages = {}
+vim.keymap.set("x", "<F13>", function()
+	require("herdr-ask").ask({ visual = true })
+end, { buffer = 0 })
+vim.api.nvim_win_set_cursor(0, { 5, 0 })
+vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("v2l<F13>", true, false, true), "xt", false)
+assert(wait_for("sent README.md:5:1-3"), "x-mode mapping send failed: " .. vim.inspect(messages))
+print("PASS x-mode mapping (charwise README.md:5:1-3)")
+
 -- 4) foreign project: no agent in a fresh tmp repo -> auto launch there
 local tmp = vim.fn.tempname()
 vim.fn.mkdir(tmp, "p")
