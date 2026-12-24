@@ -74,7 +74,7 @@ end
 -- Capture context from the current buffer.
 -- opts.range = {l1, l2} (command range) | opts.visual = true (last visual) |
 -- nothing (current line).
--- Returns { path, ft, modified, l1, l2, cols?, text } or nil, err.
+-- Returns { path, ft, modified, l1, l2, cols?, text, buf } or nil, err.
 function M.capture(opts)
 	opts = opts or {}
 	local buf = vim.api.nvim_get_current_buf()
@@ -110,7 +110,56 @@ function M.capture(opts)
 		l2 = l2,
 		cols = cols,
 		text = text,
+		buf = buf,
 	}
+end
+
+-- Diagnostics FULLY CONTAINED in the captured line range, following
+-- avante.nvim's design (utils/lsp.lua get_current_selection_diagnostics):
+-- start_line >= range start AND end_line <= range end; every contained
+-- diagnostic is sent (no count cap). Each line carries avante's fields —
+-- content, start_line, end_line, severity, source — as
+-- "line N[-M]: SEV: content [source]", with avante's severity spellings
+-- ERROR/WARNING/INFORMATION/HINT. Sorted by position.
+function M.diagnostics(ctx)
+	if not ctx or ctx.buf == nil or not vim.api.nvim_buf_is_valid(ctx.buf) then
+		return {}
+	end
+	if not ctx.l1 or not ctx.l2 then
+		return {}
+	end
+	local picked = {}
+	for i, d in ipairs(vim.diagnostic.get(ctx.buf)) do
+		local start_line = d.lnum + 1
+		local end_line = (d.end_lnum or d.lnum) + 1
+		if start_line >= ctx.l1 and end_line <= ctx.l2 then
+			picked[#picked + 1] = { d = d, i = i, end_line = end_line }
+		end
+	end
+	-- Tie-break equal positions on the original order so the output is stable.
+	table.sort(picked, function(a, b)
+		if a.d.lnum ~= b.d.lnum then
+			return a.d.lnum < b.d.lnum
+		end
+		if (a.d.col or 0) ~= (b.d.col or 0) then
+			return (a.d.col or 0) < (b.d.col or 0)
+		end
+		return a.i < b.i
+	end)
+	local names = { "ERROR", "WARNING", "INFORMATION", "HINT" }
+	local out = {}
+	for _, item in ipairs(picked) do
+		local d = item.d
+		local sev = names[d.severity] or "INFORMATION"
+		local msg = vim.trim((d.message or ""):gsub("[\r\n]+", " "))
+		local tag = d.source and (" [" .. d.source .. "]") or ""
+		local loc = ("line %d"):format(d.lnum + 1)
+		if item.end_line > d.lnum + 1 then
+			loc = ("line %d-%d"):format(d.lnum + 1, item.end_line)
+		end
+		out[#out + 1] = string.format("%s: %s: %s%s", loc, sev, msg, tag)
+	end
+	return out
 end
 
 -- Path relative to base when it stays inside base, else absolute.
@@ -219,6 +268,9 @@ function M.payload(ctx, message, agent_cwd, git)
 	parts[#parts + 1] = "```" .. (ctx.ft or "") .. "\n" .. table.concat(ctx.text, "\n") .. "\n```"
 	if ctx.modified then
 		parts[#parts + 1] = "note: buffer has unsaved changes; the snippet above is from the editor"
+	end
+	if type(ctx.diagnostics) == "table" and #ctx.diagnostics > 0 then
+		parts[#parts + 1] = "diagnostics:\n" .. table.concat(ctx.diagnostics, "\n")
 	end
 	if git then
 		parts[#parts + 1] = string.format("repo: %s @ %s", git.root_name, git.branch)

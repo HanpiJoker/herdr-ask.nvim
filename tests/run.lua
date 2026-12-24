@@ -4,6 +4,10 @@
 local root = vim.fn.getcwd()
 package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
 
+-- Isolate stdpath("data") so persisted models/sessions cannot leak into tests.
+vim.env.XDG_DATA_HOME = vim.fn.tempname()
+vim.fn.mkdir(vim.env.XDG_DATA_HOME, "p")
+
 local context = require("herdr-ask.context")
 local herdr = require("herdr-ask.herdr")
 
@@ -237,6 +241,463 @@ do
 	check("x-mapping: leaves normal mode", vim.fn.mode() == "n", vim.fn.mode())
 	ask._route, vim.ui.input, vim.env.HERDR_ENV = saved.route, saved.input, saved.env
 	vim.api.nvim_buf_delete(vbuf, { force = true })
+end
+
+-- same-tab routing: ask only considers agents in the CURRENT tab that share
+-- the file's project; other tabs are never auto-targeted, even same-repo.
+do
+	local ask = require("herdr-ask")
+	local saved = {
+		agents = herdr.agents,
+		launch = ask._launch,
+		confirm = ask._confirm_send,
+		pick = ask._pick,
+		foreign = ask._pick_foreign,
+		env = vim.env.HERDR_ENV,
+		tab = vim.env.HERDR_TAB_ID,
+	}
+	vim.env.HERDR_ENV, vim.env.HERDR_TAB_ID = "1", "t1"
+	local calls = {}
+	herdr.agents = function(cb)
+		cb(calls.list)
+	end
+	ask._launch = function()
+		calls.launch = (calls.launch or 0) + 1
+	end
+	ask._confirm_send = function(_, _, _, a)
+		calls.sent = a.pane_id
+	end
+	ask._pick = function(_, _, _, list, busy)
+		calls.pick = { n = #list, busy = busy }
+	end
+	ask._pick_foreign = function(_, _, _, list)
+		calls.foreign = #list
+	end
+	local ctx = { path = root .. "/README.md", ft = "markdown", l1 = 1, l2 = 1, text = { "x" } }
+	local function agent(id, same_tab, status, cwd)
+		return { pane_id = id, same_tab = same_tab, kind = "opencode", status = status, cwd = cwd, name = id, title = id }
+	end
+	local function route(list)
+		calls = { list = list }
+		ask._route({}, ctx, "q")
+		return calls
+	end
+	-- other-tab same-project ready agent: never targeted; launch instead
+	local c1 = route({ agent("other", false, "idle", root) })
+	check("routing: other-tab agent ignored", c1.launch == 1 and c1.sent == nil, vim.inspect(c1))
+	-- same-tab same-project ready agent: auto-targeted
+	local c2 = route({ agent("other", false, "idle", root), agent("mine", true, "idle", root) })
+	check("routing: same-tab project agent sent", c2.sent == "mine" and c2.launch == nil, vim.inspect(c2))
+	-- same-tab foreign only + on_foreign=ask: picker over SAME-TAB list only
+	ask.setup({ watch = { enabled = false }, on_foreign = "ask" })
+	local c3 = route({ agent("foreign", true, "idle", "/tmp"), agent("other-tab", false, "idle", root) })
+	check("routing: foreign picker same-tab only", c3.foreign == 1 and c3.launch == nil, vim.inspect(c3))
+	ask.setup({ watch = { enabled = false } })
+	-- two same-tab project agents: ambiguous -> picker
+	local c4 = route({ agent("a", true, "idle", root), agent("b", true, "idle", root) })
+	check("routing: ambiguous same-tab -> picker", c4.pick and c4.pick.n == 2 and not c4.pick.busy, vim.inspect(c4))
+	-- same-tab project agent busy: on_busy=ask -> busy picker
+	local c5 = route({ agent("busy", true, "working", root) })
+	check("routing: busy same-tab -> busy picker", c5.pick and c5.pick.busy == true, vim.inspect(c5))
+	herdr.agents, ask._launch, ask._confirm_send = saved.agents, saved.launch, saved.confirm
+	ask._pick, ask._pick_foreign = saved.pick, saved.foreign
+	vim.env.HERDR_ENV, vim.env.HERDR_TAB_ID = saved.env, saved.tab
+end
+
+-- annotation delivery wiring: staging uses send-text, submit uses prompt
+-- (behind the preview), clear_after_send, blocked refusal, ref leaves comments.
+do
+	local ask = require("herdr-ask")
+	local comments = require("herdr-ask.comments")
+	local uim = require("herdr-ask.ui")
+	local saved = {
+		agents = herdr.agents,
+		send_text = herdr.send_text,
+		prompt = herdr.prompt,
+		select = vim.ui.select,
+		preview = uim.preview,
+		env = vim.env.HERDR_ENV,
+		tab = vim.env.HERDR_TAB_ID,
+	}
+	vim.env.HERDR_ENV, vim.env.HERDR_TAB_ID = "1", "t1"
+	local sent = {}
+	herdr.send_text = function(pane, text, cb)
+		sent[#sent + 1] = { how = "paste", pane = pane, text = text }
+		cb(true)
+	end
+	herdr.prompt = function(pane, text, cb)
+		sent[#sent + 1] = { how = "submit", pane = pane, text = text }
+		cb(true)
+	end
+	uim.preview = function(_, _, cb)
+		cb("submit")
+	end
+	local picks = {}
+	vim.ui.select = function(items, _, cb)
+		-- pop BEFORE cb: the blocked-refusal path re-opens the picker
+		-- synchronously, so removing after cb would recurse on the same pick
+		cb(table.remove(picks) or items[1])
+	end
+	local buf = vim.api.nvim_create_buf(true, true)
+	vim.api.nvim_set_current_buf(buf)
+	vim.api.nvim_buf_set_name(buf, root .. "/.ann-test.lua")
+	vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "local a = 1", "local b = 2", "return a + b" })
+	local function idle(id)
+		return { pane_id = id, same_tab = true, kind = "opencode", status = "idle", cwd = root, name = id, title = id }
+	end
+	herdr.agents = function(cb)
+		cb({ idle("a1") })
+	end
+	local function seed()
+		comments.clear()
+		comments.add(buf, { start_line = 1, end_line = 2 }, "fix this")
+		comments.add(buf, { start_line = 3, end_line = 3 }, "and this")
+	end
+	-- staging: send-text, formatted list, cleared afterwards
+	seed()
+	sent = {}
+	ask.send_all({ submit = false })
+	check(
+		"annotations: staging pastes without submit",
+		#sent == 1 and sent[1].how == "paste" and sent[1].text:find("Code review comments", 1, true) ~= nil
+			and sent[1].text:find("1. ", 1, true) ~= nil and comments.count() == 0,
+		vim.inspect(sent)
+	)
+	-- submit: preview then prompt, cleared afterwards
+	seed()
+	sent = {}
+	ask.send_all({ submit = true })
+	check(
+		"annotations: submit goes through prompt",
+		#sent == 1 and sent[1].how == "submit" and comments.count() == 0,
+		vim.inspect(sent)
+	)
+	-- clear_after_send=false keeps comments
+	ask.setup({ watch = { enabled = false }, clear_after_send = false })
+	seed()
+	sent = {}
+	ask.send_all({ submit = false })
+	check("annotations: clear_after_send=false keeps", comments.count() == 2)
+	ask.setup({ watch = { enabled = false } })
+	comments.clear()
+	-- blocked target refused in the busy picker, re-pick lands on working
+	seed()
+	sent = {}
+	local blocked = { pane_id = "b1", same_tab = true, kind = "opencode", status = "blocked", cwd = root, name = "b1", title = "b1" }
+	local working = { pane_id = "w1", same_tab = true, kind = "opencode", status = "working", cwd = root, name = "w1", title = "w1" }
+	herdr.agents = function(cb)
+		cb({ blocked, working })
+	end
+	picks = { working, blocked } -- first pick blocked (refused), then working
+	ask.send_all({ submit = false })
+	check(
+		"annotations: blocked refused then re-picked",
+		#sent == 1 and sent[1].pane == "w1",
+		vim.inspect(sent)
+	)
+	picks = {}
+	herdr.agents = function(cb)
+		cb({ idle("a1") })
+	end
+	-- ref: bare citation with trailing space, comments untouched
+	seed()
+	sent = {}
+	ask.ref_range(2, 3)
+	check(
+		"ref: pastes citation, keeps comments",
+		#sent == 1 and sent[1].how == "paste" and sent[1].text == ".ann-test.lua:2-3 " and comments.count() == 2,
+		vim.inspect(sent)
+	)
+	comments.clear()
+	-- no same-tab agent: nothing sent
+	herdr.agents = function(cb)
+		cb({ { pane_id = "x", same_tab = false, kind = "opencode", status = "idle", cwd = root, name = "x", title = "x" } })
+	end
+	sent = {}
+	ask.ref_range(1, 1)
+	check("ref: other-tab only -> nothing sent", #sent == 0)
+	-- ask input carries completion + question default
+	local input_opts
+	local saved_input = vim.ui.input
+	vim.ui.input = function(o, cb)
+		input_opts = o
+		cb(nil)
+	end
+	local saved_route = ask._route
+	ask._route = function() end
+	ask.ask({ question = "/review this" })
+	check(
+		"ask: completion + question default wired",
+		input_opts and type(input_opts.completion) == "function" and input_opts.default == "/review this"
+	)
+	ask._route, vim.ui.input = saved_route, saved_input
+	herdr.agents, herdr.send_text, herdr.prompt = saved.agents, saved.send_text, saved.prompt
+	uim.preview, vim.ui.select = saved.preview, saved.select
+	vim.env.HERDR_ENV, vim.env.HERDR_TAB_ID = saved.env, saved.tab
+	vim.api.nvim_buf_delete(buf, { force = true })
+end
+
+-- session resume wiring: a normal launch resumes the recorded session with
+-- per-kind argv; :HerdrAskNew / resume=false / unsupported kinds launch fresh;
+-- the post-send record uses the SAME project key as lookup (ctx.git pinned).
+do
+	local ask = require("herdr-ask")
+	local sessions = require("herdr-ask.sessions")
+	local saved = {
+		split = herdr.split,
+		agents = herdr.agents,
+		start = herdr.start,
+		prompt = herdr.prompt,
+		lookup = sessions.lookup,
+		record = sessions.record,
+	}
+	local started, recorded
+	herdr.split = function(_, cb)
+		cb("p9")
+	end
+	herdr.agents = function(cb)
+		cb({})
+	end
+	herdr.start = function(_, kind, _, cb, extra)
+		started[#started + 1] = { kind = kind, extra = extra }
+		cb(true, nil)
+	end
+	herdr.prompt = function(_, _, cb)
+		cb(true)
+	end
+	sessions.lookup = function()
+		return { kind = "opencode", session_id = "ses_old" }
+	end
+	sessions.record = function(path, kind, _, git)
+		recorded = { path = path, kind = kind, git = git }
+	end
+	ask.setup({ watch = { enabled = false }, confirm = false })
+	local function fresh_ctx()
+		return { path = root .. "/README.md", ft = "markdown", l1 = 1, l2 = 1, text = { "x" } }
+	end
+	local function launch(opts)
+		started, recorded = {}, nil
+		ask._launch(opts, fresh_ctx(), "q")
+		return started[1], recorded
+	end
+	-- normal ask: resume argv reaches agent start; record key matches git root
+	local s1, r1 = launch({})
+	local git = context.git_info(root .. "/README.md")
+	check(
+		"resume: launch passes --session argv",
+		s1 and vim.deep_equal(s1.extra, { "--session", "ses_old" }),
+		vim.inspect(s1)
+	)
+	check(
+		"resume: record uses git-root key",
+		r1 and git and r1.git and r1.git.root == git.root,
+		vim.inspect({ recorded = r1, git = git })
+	)
+	-- explicit new: never resumes
+	local s2 = launch({ new = true })
+	check("resume: ask-new stays fresh", s2 and s2.extra == nil, vim.inspect(s2))
+	-- resume=false disables
+	ask.setup({ watch = { enabled = false }, confirm = false, resume = false })
+	local s3 = launch({})
+	check("resume: disabled stays fresh", s3 and s3.extra == nil, vim.inspect(s3))
+	ask.setup({ watch = { enabled = false }, confirm = false })
+	-- unsupported kind: recorded entry exists but no resume argv
+	local s4 = launch({ kind = "gemini" })
+	check("resume: unsupported kind stays fresh", s4 and s4.kind == "gemini" and s4.extra == nil, vim.inspect(s4))
+	herdr.split, herdr.agents, herdr.start, herdr.prompt = saved.split, saved.agents, saved.start, saved.prompt
+	sessions.lookup, sessions.record = saved.lookup, saved.record
+	ask.setup({ watch = { enabled = false } })
+end
+
+-- wake & model wiring: :HerdrAgent spawns installed kinds (picker or explicit)
+-- with resume + model argv; :HerdrModel persists the model and only restarts
+-- idle same-tab agents (busy/blocked refused), resuming the session when known.
+do
+	local ask = require("herdr-ask")
+	local agents = require("herdr-ask.agents")
+	local sessions = require("herdr-ask.sessions")
+	local saved = {
+		split = herdr.split,
+		agents = herdr.agents,
+		start = herdr.start,
+		agent_get = herdr.agent_get,
+		pane_close = herdr.pane_close,
+		installed = agents.installed_kinds,
+		lookup = sessions.lookup,
+		record = sessions.record,
+		select = vim.ui.select,
+		notify = vim.notify,
+		env = vim.env.HERDR_ENV,
+		tab = vim.env.HERDR_TAB_ID,
+	}
+	vim.env.HERDR_ENV, vim.env.HERDR_TAB_ID = "1", "t1"
+	local started, closed, recorded, notices, picks
+	herdr.split = function(_, cb)
+		cb("p9")
+	end
+	herdr.start = function(_, kind, _, cb, extra)
+		started[#started + 1] = { kind = kind, extra = extra }
+		cb(true, nil)
+	end
+	herdr.pane_close = function(pane, cb)
+		closed[#closed + 1] = pane
+		if cb then
+			cb(true)
+		end
+	end
+	sessions.record = function(path, kind, _, git)
+		recorded = { path = path, kind = kind, git = git }
+	end
+	vim.notify = function(msg, level)
+		notices[#notices + 1] = { msg = msg, level = level }
+	end
+	local function reset()
+		started, closed, recorded, notices, picks = {}, {}, nil, {}, {}
+	end
+	local function pick(...)
+		local choices = { ... }
+		local i = 0
+		vim.ui.select = function(items, _, cb)
+			picks[#picks + 1] = items
+			i = i + 1
+			cb(choices[i] or choices[#choices])
+		end
+	end
+	ask.setup({ watch = { enabled = false }, models = { opencode = "m1" } })
+	sessions.lookup = function()
+		return nil
+	end
+	herdr.agents = function(cb)
+		cb({})
+	end
+	-- explicit kind: model argv reaches agent start
+	reset()
+	ask.wake({ kind = "opencode" })
+	check(
+		"wake: explicit kind passes model argv",
+		started[1] and started[1].kind == "opencode" and vim.deep_equal(started[1].extra, { "--model", "m1" }),
+		vim.inspect(started)
+	)
+	-- picker lists installed kinds and spawns the chosen one
+	reset()
+	agents.installed_kinds = function(cb)
+		cb({ "opencode", "claude" })
+	end
+	pick("claude")
+	ask.wake({})
+	check(
+		"wake: picker spawns chosen kind",
+		#picks == 1 and vim.deep_equal(picks[1], { "opencode", "claude" }) and started[1] and started[1].kind == "claude",
+		vim.inspect({ picks = picks, started = started })
+	)
+	-- recorded session: resume argv first, then model argv
+	reset()
+	sessions.lookup = function()
+		return { kind = "opencode", session_id = "ses_old" }
+	end
+	ask.wake({ kind = "opencode" })
+	check(
+		"wake: resume + model argv combined",
+		started[1] and vim.deep_equal(started[1].extra, { "--session", "ses_old", "--model", "m1" }),
+		vim.inspect(started)
+	)
+	sessions.lookup = function()
+		return nil
+	end
+	-- model_args override false disables the flag
+	ask.setup({ watch = { enabled = false }, models = { opencode = "m1" }, model_args = { opencode = false } })
+	reset()
+	ask.wake({ kind = "opencode" })
+	check("wake: model_args=false disables flag", started[1] and started[1].extra == nil, vim.inspect(started))
+	ask.setup({ watch = { enabled = false }, models = { opencode = "m1" } })
+	-- change_model persists, then restarts an idle same-tab agent with resume
+	reset()
+	herdr.agents = function(cb)
+		cb({ { pane_id = "p1", tab_id = "t1", agent = "codex", agent_status = "idle", name = "ask-9", cwd = root } })
+	end
+	herdr.agent_get = function(_, cb)
+		cb({ agent_session = { kind = "id", value = "ses_x" } })
+	end
+	pick("Restart now (resume session, new model)")
+	ask.change_model("codex", "gpt-x")
+	check("model: persisted value wins", agents.get_model("codex", {}) == "gpt-x", agents.models_path())
+	check("model: old pane closed", vim.deep_equal(closed, { "p1" }), vim.inspect(closed))
+	check(
+		"model: restart resumes + new model",
+		started[1] and started[1].kind == "codex" and vim.deep_equal(started[1].extra, { "resume", "ses_x", "--model", "gpt-x" }),
+		vim.inspect(started)
+	)
+	check("model: restart recorded", recorded ~= nil and recorded.kind == "codex", vim.inspect(recorded))
+	-- busy agent: never interrupted, model applies to next launch
+	reset()
+	herdr.agents = function(cb)
+		cb({ { pane_id = "p1", tab_id = "t1", agent = "codex", agent_status = "working", cwd = root } })
+	end
+	ask.change_model("codex", "gpt-y")
+	local warned = vim.iter(notices):any(function(n)
+		return n.level == vim.log.levels.WARN and n.msg:find("busy/blocked", 1, true) ~= nil
+	end)
+	check("model: busy agent refused", warned and #closed == 0 and #started == 0, vim.inspect({ notices = notices, closed = closed }))
+	-- other-tab agent of the kind: no restart offer at all
+	reset()
+	herdr.agents = function(cb)
+		cb({ { pane_id = "p1", tab_id = "OTHER", agent = "codex", agent_status = "idle", cwd = root } })
+	end
+	ask.change_model("codex", "gpt-z")
+	check("model: other-tab agent untouched", #picks == 0 and #closed == 0, vim.inspect(picks))
+	-- no session id: fresh restart only on explicit consent
+	reset()
+	herdr.agents = function(cb)
+		cb({ { pane_id = "p1", tab_id = "t1", agent = "codex", agent_status = "done", name = "ask-9", cwd = root } })
+	end
+	herdr.agent_get = function(_, cb)
+		cb({})
+	end
+	pick("Keep running")
+	ask.change_model("codex", "gpt-z")
+	check("model: no-session keep-running honored", #closed == 0 and #started == 0, vim.inspect(closed))
+	reset()
+	pick("Restart now (resume session, new model)", "Restart fresh (context lost)")
+	ask.change_model("codex", "gpt-z")
+	check(
+		"model: no-session fresh restart consented",
+		#closed == 1 and started[1] and vim.deep_equal(started[1].extra, { "--model", "gpt-z" }),
+		vim.inspect({ closed = closed, started = started })
+	)
+	agents.set_model("codex", nil) -- clean the isolated store
+	herdr.split, herdr.agents, herdr.start = saved.split, saved.agents, saved.start
+	herdr.agent_get, herdr.pane_close = saved.agent_get, saved.pane_close
+	agents.installed_kinds = saved.installed
+	sessions.lookup, sessions.record = saved.lookup, saved.record
+	vim.ui.select, vim.notify = saved.select, saved.notify
+	vim.env.HERDR_ENV, vim.env.HERDR_TAB_ID = saved.env, saved.tab
+	ask.setup({ watch = { enabled = false } })
+end
+
+-- CLI backend: empty stdout on exit 0 is success ONLY in raw mode
+-- (pane send-text prints nothing); JSON verbs still reject empty output.
+do
+	local saved_system = vim.system
+	vim.system = function(_, _, cb)
+		cb({ code = 0, stdout = "" })
+	end
+	local got
+	herdr.send_text("p1", "text", function(ok)
+		got = ok
+	end)
+	vim.wait(500, function()
+		return got ~= nil
+	end, 20)
+	check("send_text: empty stdout is success (raw)", got == true, tostring(got))
+	got = nil
+	herdr.prompt("p1", "text", function(ok)
+		got = ok
+	end)
+	vim.wait(500, function()
+		return got ~= nil
+	end, 20)
+	check("prompt: empty stdout still rejected", got == false, tostring(got))
+	vim.system = saved_system
 end
 
 print(failures == 0 and "ALL PASS" or (failures .. " FAILURES"))

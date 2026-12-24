@@ -23,6 +23,8 @@ end
 -- on_ok(result_table); on_err(raw_result, decoded_json_or_nil).
 -- opts.quiet: skip the default error notification (caller handles the error,
 -- e.g. the expected agent_not_ready during launch).
+-- opts.raw: exit 0 with empty stdout is success (some CLI verbs, e.g.
+-- `pane send-text`, print nothing on success); on_ok receives {}.
 function M.run(argv, on_ok, on_err, opts)
 	-- First three words only: a failed `prompt` must not dump the payload.
 	local name = table.concat(argv, " ", 1, math.min(3, #argv))
@@ -46,6 +48,10 @@ function M.run(argv, on_ok, on_err, opts)
 				return
 			end
 			if not decoded then
+				if opts and opts.raw then
+					on_ok({})
+					return
+				end
 				vim.notify("herdr-ask: unparseable JSON from " .. name, vim.log.levels.ERROR)
 				if on_err then
 					on_err(r, nil)
@@ -156,14 +162,29 @@ function M.split(opts, cb)
 	end)
 end
 
--- cb(true, nil) on ready; cb(false, error_code) otherwise. agent_not_ready
--- keeps the name reserved for wait/prompt; it is an expected flow step, so the
--- default error notification is suppressed (the caller decides what to show).
-function M.start(name, kind, pane_id, cb)
-	M.run({ "herdr", "agent", "start", name, "--kind", kind, "--pane", pane_id }, function()
+-- Start an agent in a pane; extra_args (after "--") go to the agent CLI
+-- (session resume). cb(true, nil) on ready; cb(false, error_code) otherwise.
+-- agent_not_ready keeps the name reserved for wait/prompt; it is an expected
+-- flow step, so the default error notification is suppressed.
+function M.start(name, kind, pane_id, cb, extra_args)
+	local argv = { "herdr", "agent", "start", name, "--kind", kind, "--pane", pane_id }
+	if extra_args and #extra_args > 0 then
+		argv[#argv + 1] = "--"
+		vim.list_extend(argv, extra_args)
+	end
+	M.run(argv, function()
 		cb(true, nil)
 	end, function(_, decoded)
 		cb(false, decoded and decoded.error and decoded.error.code or "")
+	end, { quiet = true })
+end
+
+-- One agent's full record (incl. agent_session identity); cb(agent|nil).
+function M.agent_get(target, cb)
+	M.run({ "herdr", "agent", "get", target }, function(res)
+		cb(res.agent or res)
+	end, function()
+		cb(nil)
 	end, { quiet = true })
 end
 
@@ -186,6 +207,16 @@ function M.pane_close(pane_id, cb)
 			cb(false)
 		end
 	end)
+end
+
+-- Paste text at the agent's input cursor WITHOUT submitting (staging).
+-- send-text prints nothing on success (exit 0, empty stdout) → raw mode.
+function M.send_text(pane_id, text, cb)
+	M.run({ "herdr", "pane", "send-text", pane_id, text }, function()
+		cb(true)
+	end, function()
+		cb(false)
+	end, { raw = true })
 end
 
 -- Submit text to an agent (name or pane id); cb(ok).
