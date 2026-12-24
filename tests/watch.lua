@@ -577,7 +577,14 @@ check(
 )
 if feed_win and feed_buf then
 	local fl = vim.api.nvim_buf_get_lines(feed_buf, 0, -1, false)
-	check("feed header lists ? help", fl[1]:find("? help", 1, true) ~= nil, fl[1])
+	check(
+		"feed header lists keys vertically",
+		fl[1] == "Herdr changes"
+			and fl[2]:find("<CR>/d", 1, true) == 1
+			and fl[5]:find("?       toggle help", 1, true) == 1
+			and fl[7] == "",
+		table.concat(fl, "\n")
+	)
 	local disp = vim.fn.fnamemodify(tf, ":~:.")
 	local entry_row, entry_line
 	for i, l in ipairs(fl) do

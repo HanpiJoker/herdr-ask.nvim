@@ -212,13 +212,28 @@ local function highlight(buf, hunks)
 	end, state.opts.highlight_ms)
 end
 
+-- Feed header: title + VERTICAL key list. A horizontal hint line gets
+-- clipped in the narrow (36-col) sidebar, so each key gets its own line.
+local FEED_KEY_LINES = {
+	"<CR>/d  review (float)",
+	"e       open file",
+	"r       mark reviewed",
+	"?       toggle help",
+	"q       close",
+}
+local FEED_HEADER_LINES = 1 + #FEED_KEY_LINES + 1 -- title + keys + blank
+
 local function feed_redraw()
 	local f = state.feed
 	-- Only redraw a visible feed; a hidden buffer is rebuilt on open.
 	if not (f.buf and vim.api.nvim_buf_is_valid(f.buf) and f.win and vim.api.nvim_win_is_valid(f.win)) then
 		return
 	end
-	local lines = { "Herdr changes — <CR> review · e file · r reviewed · ? help · q close", "" }
+	local lines = { "Herdr changes" }
+	for _, kl in ipairs(FEED_KEY_LINES) do
+		lines[#lines + 1] = kl
+	end
+	lines[#lines + 1] = ""
 	for _, c in ipairs(state.changes) do
 		if c.conflict then
 			if c.merge_conflicts then
@@ -658,13 +673,7 @@ end
 -- taking focus/keys (focusable=false). Context picks the key list. The hunk
 -- float embeds its keys as a footer instead (a corner float would overlap it).
 local HELP_LINES = {
-	feed = {
-		"<CR>/d  review (float)",
-		"e      open file",
-		"r      mark reviewed",
-		"q      close",
-		"?      toggle help",
-	},
+	feed = FEED_KEY_LINES,
 	tab = {
 		"q/Esc  close review",
 		"a      apply hunk at cursor",
@@ -775,7 +784,7 @@ function M.toggle_feed()
 		end, { buffer = f.buf })
 		local function entry_under_cursor()
 			local row = vim.api.nvim_win_get_cursor(0)[1]
-			return state.changes[row - 2] -- header + blank line
+			return state.changes[row - FEED_HEADER_LINES] -- title + keys + blank
 		end
 		-- gitsigns' vs-git signs mix user+agent edits; the feed review uses
 		-- the frozen pre-agent baseline instead. With no baseline yet, both

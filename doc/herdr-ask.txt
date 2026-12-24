@@ -409,9 +409,10 @@ gitsigns.nvim's repo watcher and live-autoread.nvim:
 
 FEED — |:HerdrChanges| (suggested mapping <leader>aw)~
 A live sidebar (default width 36, |herdr-ask-feed_width|) streaming every
-external change, newest first, capped at 100 entries. One line per entry:
-status icon (⚠ conflict / ● pending review / ✓ reviewed), path, +a -r,
-pending hunk count, time.
+external change, newest first, capped at 100 entries. The header lists
+the keys VERTICALLY under the title (a horizontal hint would clip in the
+narrow sidebar). One line per entry: status icon (⚠ conflict / ● pending
+review / ✓ reviewed), path, +a -r, pending hunk count, time.
     <CR>/d open the floating hunk review (fallback: open the file)
     e      open the file at the first changed line
     r      mark the file reviewed (advances its review baseline)
