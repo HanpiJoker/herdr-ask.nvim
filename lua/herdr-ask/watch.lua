@@ -14,9 +14,15 @@
 -- Visibility: vim.diff between pre/post-reload contents highlights changed
 -- lines (add/change/delete), a notification summarizes +a -r, gitsigns is
 -- refreshed, and a live feed (:HerdrChanges) streams every external change.
--- The pre-agent snapshot of each touched buffer is kept, so :HerdrDiff opens
--- a native side-by-side diff review (claudecode.nvim style) of everything the
--- agents changed since you last saved.
+-- Review baseline (CodeCompanion.nvim round semantics, content snapshots):
+-- one frozen per-path snapshot is captured at the FIRST external change of a
+-- review round — on the normal path it holds the pre-change buffer content, on
+-- the conflict path it captures the user's current (possibly unsaved) edits —
+-- and survives saves, buffer close and reopen. It advances only when the round
+-- is explicitly completed (mark_reviewed, or watch.stop). :HerdrDiff opens a
+-- native side-by-side diff review (claudecode.nvim style) against that frozen
+-- baseline. Honest scope: the diff shows ALL changes since the baseline, not
+-- per-line AI authorship (including any user edits made mid-round).
 local M = {}
 
 local ns = vim.api.nvim_create_namespace("herdr-ask-watch")
@@ -30,7 +36,7 @@ local state = {
 	poll = nil, -- repeating poll timer (fs_poll); separate slot so a queued
 	-- debounce callback can never close the poll timer
 	baseline = {}, -- buf -> fingerprint string | false (false = absent)
-	snapshots = {}, -- buf -> lines before the first external change since last save
+	snapshots = {}, -- path -> lines frozen at the first external change of the review round (survives saves and buffer close; advanced only by mark_reviewed)
 	changes = {}, -- newest first: { path, buf, time, added, removed, first_line, conflict }
 	feed = { buf = nil, win = nil },
 	hl_timers = {}, -- buf -> pending highlight-clear timer
@@ -138,7 +144,7 @@ local function feed_redraw()
 	if not (f.buf and vim.api.nvim_buf_is_valid(f.buf) and f.win and vim.api.nvim_win_is_valid(f.win)) then
 		return
 	end
-	local lines = { "Herdr changes (live) — <CR> open · d diff · q close", "" }
+	local lines = { "Herdr changes (live) — <CR> review · e file · r reviewed · q close", "" }
 	for _, c in ipairs(state.changes) do
 		if c.conflict then
 			lines[#lines + 1] = string.format("%s  ⚠ conflict  %s", c.time, c.display)
@@ -175,6 +181,12 @@ end
 
 local function on_external_change(buf, path, deleted)
 	if vim.bo[buf].modified then
+		-- Conflict: keep the user's edits and do not reload. Their current
+		-- (possibly unsaved) content is the review baseline so subsequent
+		-- agent writes diff against what the user actually had.
+		if state.snapshots[path] == nil then
+			state.snapshots[path] = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+		end
 		state.baseline[buf] = fingerprint(path)
 		record({
 			path = path,
@@ -185,10 +197,11 @@ local function on_external_change(buf, path, deleted)
 		return
 	end
 	local old = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-	-- Keep the pre-agent snapshot for :HerdrDiff review; the first external
-	-- change since the last save defines the review baseline.
-	if state.snapshots[buf] == nil then
-		state.snapshots[buf] = old
+	-- Frozen per-path round baseline for :HerdrDiff review: captured on the
+	-- first external change and NOT reset by saves (the agent delta accumulates
+	-- until the round is explicitly marked reviewed).
+	if state.snapshots[path] == nil then
+		state.snapshots[path] = old
 	end
 	if deleted then
 		state.baseline[buf] = false
@@ -387,9 +400,16 @@ function M.toggle_feed()
 			local row = vim.api.nvim_win_get_cursor(0)[1]
 			return state.changes[row - 2] -- header + blank line
 		end
-		vim.keymap.set("n", "<CR>", function()
-			local c = entry_under_cursor()
-			if not c then
+		-- gitsigns' vs-git signs mix user+agent edits; the feed review uses
+		-- the frozen pre-agent baseline instead. With no baseline yet, both
+		-- review and open fall back to jumping to the file.
+		local function open_entry(c, want_review)
+			local b = vim.fn.bufnr(c.path)
+			if b == -1 then
+				b = c.buf
+			end
+			if want_review and state.snapshots[c.path] and vim.api.nvim_buf_is_valid(b) then
+				M.review(b)
 				return
 			end
 			-- jump to the file in the previous window
@@ -398,11 +418,29 @@ function M.toggle_feed()
 			if not c.conflict and c.first_line then
 				pcall(vim.api.nvim_win_set_cursor, 0, { c.first_line, 0 })
 			end
+		end
+		vim.keymap.set("n", "<CR>", function()
+			local c = entry_under_cursor()
+			if c then
+				open_entry(c, true)
+			end
+		end, { buffer = f.buf })
+		vim.keymap.set("n", "e", function()
+			local c = entry_under_cursor()
+			if c then
+				open_entry(c, false)
+			end
 		end, { buffer = f.buf })
 		vim.keymap.set("n", "d", function()
 			local c = entry_under_cursor()
 			if c then
-				M.review(c.buf)
+				open_entry(c, true)
+			end
+		end, { buffer = f.buf })
+		vim.keymap.set("n", "r", function()
+			local c = entry_under_cursor()
+			if c then
+				M.mark_reviewed(c.path)
 			end
 		end, { buffer = f.buf })
 	end
@@ -443,7 +481,7 @@ function M.review(buf)
 		return
 	end
 	local path = vim.api.nvim_buf_get_name(buf)
-	local snap = state.snapshots[buf]
+	local snap = state.snapshots[path]
 	if not snap then
 		vim.notify("herdr-ask: no agent changes recorded for " .. vim.fn.fnamemodify(path, ":~:."))
 		return
@@ -485,6 +523,22 @@ function M.review(buf)
 	vim.notify("herdr-ask: reviewing agent changes — ]c/[c hunks · q close")
 end
 
+-- The ONLY way the frozen baseline advances during a round (besides
+-- watch.stop): mark the current content as reviewed, so the next external
+-- change starts a fresh round.
+function M.mark_reviewed(path)
+	if not state.opts then
+		return false
+	end
+	if state.snapshots[path] == nil then
+		return false
+	end
+	state.snapshots[path] = nil
+	feed_redraw()
+	vim.notify("herdr-ask: marked reviewed — baseline advanced to current content for " .. vim.fn.fnamemodify(path, ":~:."))
+	return true
+end
+
 function M.setup(opts)
 	M.stop()
 	state.opts = vim.tbl_deep_extend("force", {
@@ -522,13 +576,13 @@ function M.setup(opts)
 		end
 		sync_watches()
 	end
-	-- Our own writes must not look external; saving also resets the review
-	-- baseline (you have taken ownership of the current content).
 	vim.api.nvim_create_autocmd("BufWritePost", {
 		group = state.group,
 		callback = function(ev)
+			-- Own writes must not look external. The frozen review baseline
+			-- SURVIVES saves (round semantics — the agent delta accumulates
+			-- until explicitly marked reviewed).
 			state.baseline[ev.buf] = fingerprint(vim.api.nvim_buf_get_name(ev.buf))
-			state.snapshots[ev.buf] = nil
 			sync_watches() -- :write may target a newly watched directory
 		end,
 	})
@@ -540,7 +594,7 @@ function M.setup(opts)
 		group = state.group,
 		callback = function(ev)
 			state.baseline[ev.buf] = nil
-			state.snapshots[ev.buf] = nil
+			-- Snapshots are path-keyed and must survive buffer close/reopen.
 			local t = state.hl_timers[ev.buf]
 			if t then
 				pcall(function()
@@ -610,7 +664,12 @@ function M.backend()
 end
 
 function M.snapshot(buf)
-	return state.snapshots[buf or vim.api.nvim_get_current_buf()]
+	local b = buf or vim.api.nvim_get_current_buf()
+	if not vim.api.nvim_buf_is_valid(b) then
+		return nil
+	end
+	local path = vim.api.nvim_buf_get_name(b)
+	return state.snapshots[path]
 end
 
 return M

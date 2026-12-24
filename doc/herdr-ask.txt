@@ -10,7 +10,7 @@ CONTENTS                                                  *herdr-ask-contents*
     5. Usage ............................. |herdr-ask-usage|
     6. Annotations (code review) ......... |herdr-ask-annotations|
     7. Session resume .................... |herdr-ask-resume|
-    8. Waking agents & models ............ |herdr-ask-wake|
+    8. Default kind & models ............. |herdr-ask-default-kind|
     9. Target resolution ................. |herdr-ask-resolution|
    10. Busy / foreign policies ........... |herdr-ask-policies|
    11. Payload format .................... |herdr-ask-payload|
@@ -33,7 +33,7 @@ running in a real herdr pane — never inside a Neovim terminal, so herdr keeps
 full lifecycle visibility (idle/working/blocked/done). While the agent edits
 files on disk, your buffers stay in sync and every change is visible: line
 highlights, +a -r notifications, a live change feed, and a native diff review
-of everything the agent changed since your last save.
+against a frozen pre-agent baseline (|herdr-ask-watch|).
 
 It combines two community workflows and supersedes a third:
 - target resolution inspired by herdr-nvim, made SAME-TAB-, project- and
@@ -46,10 +46,9 @@ It combines two community workflows and supersedes a third:
 Asking also completes the agent's own slash commands and skills
 (|herdr-ask-completion|), attaches LSP diagnostics to the payload
 (|herdr-ask-payload|), and resumes recorded agent sessions when no live agent
-is left (|herdr-ask-resume|). |:HerdrAgent| wakes any herdr-supported,
-locally installed kind without a question; |:HerdrModel| sets per-kind
-models and can restart an idle agent with its session resumed
-(|herdr-ask-wake|).
+is left (|herdr-ask-resume|). |:HerdrAgent| switches the default ask kind
+(launches nothing); |:HerdrModel| sets per-kind models and can restart an
+idle agent with its session resumed (|herdr-ask-default-kind|).
 
 Pure Lua, no dependencies. Inert outside herdr (HERDR_ENV=1), so it can share
 <leader>a keys with avante.nvim: avante outside herdr, herdr-ask inside.
@@ -208,11 +207,13 @@ DELIVERY~
 - |:HerdrRef| / <leader>hi (n and x): paste a bare `file:line[-line] ` citation
   mid-message (trailing space, never submits). Pending comments are untouched;
   an unsaved buffer adds a warning.
-- Delivery reuses the same-tab project routing (|herdr-ask-resolution|) but
-  NEVER launches an agent — pasting into a brand-new one would be surprising.
-  With no same-tab agent: "start one with :HerdrAskNew". Blocked targets are
-  refused on paste paths too (typing into a dialog is dangerous); the picker
-  re-offers.
+- Delivery reuses the same-tab project routing (|herdr-ask-resolution|).
+  With no same-tab agent at all it LAUNCHES one in the file's project and
+  delivers (submit prompts after the agent is ready; paste stages without
+  Enter). An agent that exists but is busy is not a reason to create —
+  routing handles it. |:HerdrRef| citations never launch: with no agent they
+  warn "start one with :HerdrAskNew". Blocked targets are refused on paste
+  paths too (typing into a dialog is dangerous); the picker re-offers.
 - After a successful send/submit the comments are cleared
   (|herdr-ask-clear_after_send| = false keeps them).
 
@@ -257,17 +258,19 @@ Rules:
 - |herdr-ask-resume| = false disables recording and resuming entirely.
 
 ==============================================================================
-8. Waking agents & models                                    *herdr-ask-wake*
+8. Default kind & models                              *herdr-ask-default-kind*
 
-:HerdrAgent [kind] wakes an agent WITHOUT a question: an unfocused split in
-the file's git root (unnamed buffers fall back to nvim's cwd), a uniquely
-named `herdr agent start`, nothing submitted. With no argument a picker
-lists the kinds that are BOTH supported by the running herdr server (read
-live from `herdr agent start --help`, cached; a static fallback list keeps
-the picker usable if the CLI cannot be queried) AND installed locally
-(the kind's canonical executable on PATH; cursor runs as cursor-agent).
-A lone installed kind is launched directly. If a session is recorded for
-the project+kind (|herdr-ask-resume|), waking resumes it.
+:HerdrAgent [kind] switches the DEFAULT agent kind that new asks launch —
+it launches NOTHING. With no argument a picker lists the kinds that are
+BOTH supported by the running herdr server (read live from `herdr agent
+start --help`, cached; a static fallback list keeps the picker usable if
+the CLI cannot be queried) AND installed locally (the kind's canonical
+executable on PATH; cursor runs as cursor-agent), showing the current
+default. The choice is persisted in stdpath("data")/herdr-ask/kind.json
+and WINS over the setup |herdr-ask-kind| opt; `:HerdrAgent ""` resets to
+the setup default. An unknown kind is rejected; a supported but not
+installed kind is accepted with a warning (launching it will fail until
+installed).
 
 :HerdrModel [kind] [model] changes a kind's default model:
 - no args: pick a kind (all server-supported kinds), then type a model id
@@ -388,19 +391,26 @@ gitsigns.nvim's repo watcher and live-autoread.nvim:
   highlighted (DiffAdd/DiffChange/DiffDelete, fading after
   |herdr-ask-highlight_ms|), a notification summarizes `+a -r path`, and
   gitsigns is refreshed.
-- Your own saves reset the review baseline and never look external.
+- Your own saves never look external; the review baseline survives them
+  (it advances only on mark reviewed — see DIFF REVIEW below).
 
 FEED — |:HerdrChanges| (suggested mapping <leader>hw)~
 A live sidebar streaming every external change (time, +a -r, path; conflicts
 marked ⚠), newest first, capped at 100 entries:
-    <CR>   open the file at the first changed line
-    d      open the diff review for that file
+    <CR>/d open the diff review for that file (fallback: open the file)
+    e      open the file at the first changed line
+    r      mark the file reviewed (advances its review baseline)
     q      close the feed
 
 DIFF REVIEW — |:HerdrDiff| [file]~
-The pre-agent snapshot of each touched buffer is kept until you save, so
-this opens a native side-by-side diff (claudecode.nvim style) of everything
-the agents changed since your last save:
+A frozen pre-agent baseline is captured per file at its FIRST external
+change and survives your saves and buffer close/reopen, so this opens a
+native side-by-side diff (claudecode.nvim style) of everything changed
+since that baseline — the agent's incremental delta on top of your own
+edits stays reviewable. The baseline advances only when you mark the file
+reviewed (feed `r`). The diff shows all changes since the baseline, not
+per-line AI authorship; on a conflict your unsaved version is kept as the
+baseline.
     ]c / [c   move between hunks
     q         close the review tab (restores any pre-existing buffer-local
               q mapping — macro recording keeps working)
@@ -422,12 +432,12 @@ see herdr-gitview.
                 never resumes a recorded session. Supports a range too.
                 [kind] completes the herdr-supported kinds installed locally.
 :HerdrAgent [kind]                                               *:HerdrAgent*
-                Wake an agent without a question (|herdr-ask-wake|). No arg:
-                picker of herdr-supported, locally installed kinds; a lone
-                kind launches directly. Resumes a recorded session when one
-                exists for the project+kind.
+                Switch the default ask kind (|herdr-ask-default-kind|);
+                launches nothing. No arg: picker of herdr-supported,
+                locally installed kinds showing the current default.
+                Persisted in kind.json (wins over setup kind); "" resets.
 :HerdrModel [kind] [model]                                       *:HerdrModel*
-                Set a kind's default model (|herdr-ask-wake|); persisted in
+                Set a kind's default model (|herdr-ask-default-kind|); persisted in
                 models.json, applied to every later launch/resume. No args:
                 pick kind, then type model (empty clears). Offers to restart
                 a live idle same-tab agent of the kind with session resume;
@@ -449,9 +459,9 @@ see herdr-gitview.
                 Toggle the live external-change feed. Registered by the
                 watch; absent when watch.enabled = false.
 :HerdrDiff [file]                                               *:HerdrDiff*
-                Native diff review of agent changes to the current buffer
-                (or [file]) since your last save. Registered by the watch;
-                absent when watch.enabled = false.
+                Native diff review of the current buffer (or [file])
+                against its frozen pre-agent baseline. Registered by the
+                watch; absent when watch.enabled = false.
 
 ==============================================================================
 14. Lua API                                                 *herdr-ask-api*
@@ -469,11 +479,11 @@ require("herdr-ask").ask(opts)                            *herdr-ask.ask()*
     opts.target   explicit pane id, skips resolution (any tab)
     opts.question prefill the question (string)
 
-WAKING & MODELS (|herdr-ask-wake|)~
-require("herdr-ask").wake(opts)                          *herdr-ask.wake()*
-    Launch an agent without a question. opts.kind skips the picker of
-    herdr-supported, locally installed kinds. Resumes the recorded session
-    for the project+kind when one exists.
+DEFAULT KIND & MODELS (|herdr-ask-default-kind|)~
+require("herdr-ask").set_kind(kind)                    *herdr-ask.set_kind()*
+    Switch the default ask kind; launches nothing. No arg (nil): picker of
+    herdr-supported, locally installed kinds showing the current default.
+    "" resets to the setup kind. Persisted in kind.json (wins over setup).
 require("herdr-ask").change_model(kind, model)      *herdr-ask.change_model()*
     Persist a kind's default model (nil/"" clears; missing args prompt).
     Then offers to restart a live idle same-tab agent of the kind with
@@ -490,12 +500,14 @@ require("herdr-ask").list_comments()              *herdr-ask.list_comments()*
     Picker over pending comments → Jump / Edit / Delete.
 require("herdr-ask").send_all({ submit = bool })      *herdr-ask.send_all()*
     Deliver all comments: submit=false pastes without Enter (staging),
-    submit=true previews then submits. Same-tab routing, never launches.
+    submit=true previews then submits. Same-tab routing; auto-launches an
+    agent when the tab has none.
 require("herdr-ask").ref_line()                      *herdr-ask.ref_line()*
 require("herdr-ask").ref_range(l1, l2)              *herdr-ask.ref_range()*
 require("herdr-ask").ref_selection()              *herdr-ask.ref_selection()*
     Paste a bare file:line reference at the agent's input cursor; never
-    submits, never touches pending comments.
+    submits, never launches an agent (warns when none exists), never
+    touches pending comments.
 require("herdr-ask").statusline()                  *herdr-ask.statusline()*
     "● N" for N pending comments, "" when none (statusline component).
 
@@ -506,7 +518,10 @@ require("herdr-ask.watch").changes()                    *herdr-ask.changes()*
 require("herdr-ask.watch").backend()                    *herdr-ask.backend()*
     "fs_event" | "fs_poll" | nil (stopped).
 require("herdr-ask.watch").snapshot([buf])             *herdr-ask.snapshot()*
-    Pre-agent lines kept for :HerdrDiff, or nil.
+    Frozen pre-agent baseline lines kept for :HerdrDiff, or nil.
+require("herdr-ask.watch").mark_reviewed(path)     *herdr-ask.mark_reviewed()*
+    Advance a path's review baseline to its current content (feed `r`);
+    false when the watch is stopped or the path has no baseline.
 
 ==============================================================================
 15. Configuration                                        *herdr-ask-config*
@@ -514,7 +529,7 @@ require("herdr-ask.watch").snapshot([buf])             *herdr-ask.snapshot()*
 Passed to setup() / lazy `opts`. Defaults: >lua
 
     opts = {
-      kind = "opencode",     -- default kind for new agents
+      kind = "opencode",     -- default kind for new agents (kind.json wins)
       direction = "right",   -- split direction (right|down)
       ratio = nil,           -- split ratio, nil = herdr default
       cwd = "git_root",      -- git_root | file_dir | cwd
@@ -540,7 +555,8 @@ Passed to setup() / lazy `opts`. Defaults: >lua
     }
 <
 Option tags: ~
-*herdr-ask-kind*        default agent kind for launches.
+*herdr-ask-kind*        default agent kind for launches; the |:HerdrAgent|
+                    choice persists in kind.json and wins over this opt.
 *herdr-ask-direction*   split direction for new agent panes.
 *herdr-ask-ratio*       split ratio (nil = herdr default).
 *herdr-ask-cwd*         launch working directory: git_root (file's repo root,
@@ -569,7 +585,7 @@ herdr-ask-resume      see |herdr-ask-resume| (session resume section): record
 *herdr-ask-models*    per-kind default model applied at every launch/resume:
                     `{ opencode = "provider/model", codex = "gpt-5.4" }`.
                     Values persisted by |:HerdrModel| (models.json) win over
-                    these opts. See |herdr-ask-wake|.
+                    these opts. See |herdr-ask-default-kind|.
 *herdr-ask-model_args*  per-kind model argv overrides: >lua
                       model_args = {
                         gemini = { "-m", "$MODEL" }, -- add a kind
@@ -620,9 +636,10 @@ Agent is blocked (🚫)~
     you prefer the event backend.
 
 "no agent in this tab; start one with :HerdrAskNew"~
-    Annotation delivery (:HerdrSend/:HerdrSubmit/:HerdrRef) never launches an
-    agent and only considers the current tab. Start one with :HerdrAskNew or
-    :HerdrAgent, or move an existing agent pane into this tab.
+    |:HerdrRef| citations never launch an agent and only consider the
+    current tab. Start one with :HerdrAskNew, or move an existing agent
+    pane into this tab. (:HerdrSend/:HerdrSubmit auto-launch when the tab
+    has no agent at all.)
 
 :HerdrModel did not restart my agent~
     Only idle/done same-tab agents of that kind are offered a restart; busy
@@ -658,13 +675,13 @@ q does not record macros after a diff review~
 
 From the plugin root: >sh
 
-    nvim -l tests/run.lua          # unit + routing/annotation/resume/wake/model wiring
+    nvim -l tests/run.lua          # unit + routing/annotation/resume/set_kind/model wiring
     nvim -l tests/diagnostics.lua  # diagnostics capture/format/payload
     nvim -l tests/skills.lua       # command/skill discovery per kind
     nvim -l tests/comments.lua     # annotation store/extmarks/formatting
     nvim -l tests/sessions.lua     # session store + per-kind resume argv
-    nvim -l tests/agents.lua       # kind discovery + model argv/store
-    nvim -l tests/watch.lua        # live watch integration (24 checks)
+    nvim -l tests/agents.lua       # kind discovery + default-kind/model store
+    nvim -l tests/watch.lua        # live watch integration (32 checks)
     nvim --headless -l tests/e2e.lua   # inside herdr: real agent panes
 <
 The e2e test creates a DEDICATED test tab (never touches the user's tab) and

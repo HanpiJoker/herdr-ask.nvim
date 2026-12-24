@@ -180,4 +180,35 @@ function M.set_model(kind, model)
 	return ok
 end
 
+-- Default ask kind store: a single persisted kind string (kind.json). The
+-- persisted choice wins over the setup `kind` opt; clearing falls back to it.
+function M.kind_path()
+	return vim.fn.stdpath("data") .. "/herdr-ask/kind.json"
+end
+
+function M.get_default_kind(opts_kind)
+	local ok, lines = pcall(vim.fn.readfile, M.kind_path())
+	if ok and type(lines) == "table" and #lines > 0 then
+		local ok2, k = pcall(vim.json.decode, table.concat(lines, "\n"))
+		if ok2 and type(k) == "string" and k ~= "" then
+			return k
+		end
+	end
+	return opts_kind
+end
+
+-- Persist (or with nil/"" clear) the default ask kind. true on success.
+function M.set_default_kind(kind)
+	local path = M.kind_path()
+	local ok = pcall(function()
+		vim.fn.mkdir(vim.fs.dirname(path), "p")
+		if kind == nil or kind == "" then
+			vim.fn.delete(path) -- absent file is already "cleared"
+		elseif vim.fn.writefile({ vim.json.encode(kind) }, path) ~= 0 then
+			error("writefile failed")
+		end
+	end)
+	return ok
+end
+
 return M

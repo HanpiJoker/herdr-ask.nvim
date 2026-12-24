@@ -55,12 +55,19 @@ end, {
 	desc = "Start a new herdr agent and ask about the current line / range",
 })
 
--- :HerdrAgent wakes any herdr-supported, locally installed kind without a
--- question; :HerdrModel sets a kind's default model (and can restart a live
+-- :HerdrAgent switches the DEFAULT agent kind that ask launches (no pane is
+-- started); :HerdrModel sets a kind's default model (and can restart a live
 -- idle agent with session resume). Completion is synchronous: the static
 -- kind list filtered by local executables (the picker queries the live CLI).
 vim.api.nvim_create_user_command("HerdrAgent", function(o)
-	require("herdr-ask").wake({ kind = o.args ~= "" and o.args or nil })
+	-- nargs="?" passes quotes literally: `:HerdrAgent ""` must RESET to the
+	-- setup default (documented). A bare no-arg call opens the picker, so the
+	-- quoted-empty case is handled BEFORE the ""→nil collapse below.
+	if o.args == '""' or o.args == "''" then
+		require("herdr-ask").set_kind("")
+		return
+	end
+	require("herdr-ask").set_kind(o.args ~= "" and o.args or nil)
 end, {
 	nargs = "?",
 	complete = function()
@@ -69,7 +76,7 @@ end, {
 			return vim.fn.executable(agents.executable(k)) == 1
 		end, agents.STATIC_KINDS)
 	end,
-	desc = "Wake a herdr-supported, locally installed agent (no question)",
+	desc = "Set the default agent kind for new asks (picker; no launch)",
 })
 
 vim.api.nvim_create_user_command("HerdrModel", function(o)

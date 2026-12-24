@@ -1,10 +1,11 @@
 -- Live end-to-end inside a herdr pane (headless):
 --   nvim --headless --cmd "set rtp+=<plugin root>" -l tests/e2e.lua
--- Stubs vim.ui.input/select; confirm=false. Creates real agent panes in the
--- caller's tab: delegate, explicit target, resolution, x-mode columns,
--- diagnostics payload, foreign delegate, slash-command execution, annotation
--- staging (send-text, no submit), and session resume after closing the pane.
--- Prints the surviving pane ids for cleanup; closes the foreign pane itself.
+-- Stubs vim.ui.input/select; confirm=false. Creates real agent panes in a
+-- DEDICATED test tab (auto-closed): delegate, explicit target, resolution,
+-- x-mode columns, diagnostics payload, foreign delegate, slash-command
+-- execution, annotation staging (send-text, no submit), session resume after
+-- closing the pane, set_kind (no launch), model config, and annotation
+-- auto-launch when no same-tab agent exists.
 local root = vim.fn.getcwd()
 package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
 
@@ -328,18 +329,32 @@ end, 1000)
 assert(same_session, "resumed agent reports a different session id")
 print("PASS session resume (closed pane → same session " .. recorded_id .. ")")
 
--- 9) wake: the :HerdrAgent path launches an installed kind WITHOUT a question.
+-- 9) set_kind: :HerdrAgent switches the DEFAULT ask kind — NO pane is launched.
 messages = {}
-local before_wake = tab_panes()
-require("herdr-ask").wake({ kind = "opencode" })
-assert(wait_for("ready ("), "wake did not report ready: " .. vim.inspect(messages))
-local wake_pane = new_pane(before_wake)
-assert(wake_pane, "wake pane not found")
-local wd = cli({ "herdr", "agent", "get", wake_pane })
-local wa = wd and wd.result and wd.result.agent
-assert(wa and wa.agent == "opencode", "wake pane hosts wrong agent: " .. vim.inspect(wa))
-vim.system({ "herdr", "pane", "close", wake_pane }):wait()
-print("PASS wake (no question, opencode ready, pane closed)")
+local before_kind = tab_panes()
+local agents_mod9 = require("herdr-ask.agents")
+require("herdr-ask").set_kind("claude")
+assert(wait_for("default ask agent"), "set_kind did not report: " .. vim.inspect(messages))
+assert(agents_mod9.get_default_kind("opencode") == "claude", "default kind not persisted")
+assert(new_pane(before_kind) == nil, "set_kind must NOT launch a pane")
+-- reset to the setup default; still no pane
+require("herdr-ask").set_kind("")
+assert(agents_mod9.get_default_kind("opencode") == "opencode", "default kind not reset")
+assert(new_pane(before_kind) == nil, "set_kind reset must NOT launch a pane")
+-- command level: :HerdrAgent claude sets; :HerdrAgent "" (quoted empty)
+-- RESETS — it must not fall through to the no-arg picker.
+vim.opt.rtp:prepend(root)
+vim.cmd("runtime plugin/herdr-ask.lua")
+messages = {}
+vim.cmd("HerdrAgent claude")
+assert(wait_for("default ask agent"), ":HerdrAgent set failed: " .. vim.inspect(messages))
+assert(agents_mod9.get_default_kind("opencode") == "claude", "command kind not persisted")
+messages = {}
+vim.cmd('HerdrAgent ""')
+assert(wait_for("reset to"), ':HerdrAgent "" did not reset: ' .. vim.inspect(messages))
+assert(agents_mod9.get_default_kind("opencode") == "opencode", "command reset failed")
+assert(new_pane(before_kind) == nil, ":HerdrAgent must NOT launch a pane")
+print("PASS set_kind (Lua + command set/reset, no pane launched)")
 
 -- 10) model config: :HerdrModel persists and clears a kind's model. No live
 -- codex agent exists here, so no restart is offered. Any pre-existing user
@@ -352,5 +367,32 @@ require("herdr-ask").change_model("codex", "")
 assert(agents_mod.get_model("codex", {}) == nil, "model not cleared")
 agents_mod.set_model("codex", prev_model)
 print("PASS model config (persist + clear)")
+
+-- 11) annotation auto-launch: with NO same-tab agent left, submit launches one
+-- and prompts the review after ready. Close all test panes first; use a
+-- throwaway repo so any agent edit stays contained.
+for _, p in ipairs({ created_pane, resumed_pane }) do
+	if p then
+		vim.system({ "herdr", "pane", "close", p }):wait()
+	end
+end
+vim.wait(2000)
+local tmp2 = vim.fn.tempname()
+vim.fn.mkdir(tmp2, "p")
+vim.system({ "git", "-C", tmp2, "init", "-q" }):wait()
+vim.fn.writefile({ "-- auto scratch", "local z = 3" }, tmp2 .. "/scratch.lua")
+vim.cmd.edit(tmp2 .. "/scratch.lua")
+vim.api.nvim_win_set_cursor(0, { 2, 0 })
+require("herdr-ask").comment_range(2, 2)
+messages = {}
+local before_auto = tab_panes()
+require("herdr-ask").send_all({ submit = true })
+assert(wait_for("sent 1 comment(s)"), "auto-launch submit failed: " .. vim.inspect(messages))
+local auto_pane = new_pane(before_auto)
+assert(auto_pane, "auto-launch did not create an agent pane")
+assert(require("herdr-ask").statusline() == "", "comments not cleared after auto-launch")
+vim.system({ "herdr", "pane", "close", auto_pane }):wait()
+vim.fn.delete(tmp2, "rf")
+print("PASS annotation auto-launch (no agent → launched + prompted, comment cleared)")
 
 print("E2E ALL PASS (test tab " .. test_tab .. " auto-closes on exit)")

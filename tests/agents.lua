@@ -248,6 +248,42 @@ check("set_model write failure -> false", agents.set_model("opencode", "m") == f
 vim.env.XDG_DATA_HOME = data_dir
 check("store intact after failed write", agents.get_model("codex") == "x2")
 
+-- default kind store (kind.json under redirected data dir; cleaned up at end)
+check(
+	"kind_path under redirected data dir",
+	agents.kind_path() == data_dir .. "/nvim/herdr-ask/kind.json",
+	agents.kind_path()
+)
+check(
+	"get_default_kind missing file opts fallback",
+	agents.get_default_kind("opencode") == "opencode",
+	agents.get_default_kind("opencode")
+)
+check("set_default_kind codex", agents.set_default_kind("codex") == true)
+check(
+	"get_default_kind persisted wins over opts",
+	agents.get_default_kind("opencode") == "codex",
+	agents.get_default_kind("opencode")
+)
+check("get_default_kind nil opts uses persisted", agents.get_default_kind(nil) == "codex")
+check("set_default_kind empty clears", agents.set_default_kind("") == true)
+check(
+	"empty clear falls back to opts",
+	agents.get_default_kind("opencode") == "opencode",
+	agents.get_default_kind("opencode")
+)
+check("set_default_kind nil clears", agents.set_default_kind(nil) == true)
+check("nil clear idempotent", agents.get_default_kind("opencode") == "opencode")
+vim.fn.mkdir(vim.fs.dirname(agents.kind_path()), "p")
+vim.fn.writefile({ "{not json" }, agents.kind_path())
+check(
+	"corrupt kind file falls back to opts",
+	agents.get_default_kind("opencode") == "opencode",
+	agents.get_default_kind("opencode")
+)
+check("corrupt kind cleanup", agents.set_default_kind(nil) == true)
+check("kind store left clean", vim.fn.filereadable(agents.kind_path()) == 0, agents.kind_path())
+
 vim.fn.delete(blocker, "rf")
 vim.fn.delete(data_dir, "rf")
 print(failures == 0 and "ALL PASS" or (failures .. " FAILURES"))

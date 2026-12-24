@@ -1,7 +1,7 @@
 -- Live watch integration (headless): nvim -l tests/watch.lua
 -- Exercises the fs_event directory backend: baseline -> external write ->
 -- auto-reload + diff highlights + notify + feed; atomic rename detection;
--- snapshot + native diff review; save resets snapshot; modified buffer ->
+-- snapshot + native diff review; save keeps the frozen snapshot; modified buffer ->
 -- conflict (no clobber); feed render.
 local root = vim.fn.getcwd()
 package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
@@ -116,12 +116,40 @@ local restored = vim.fn.maparg("q", "n", false, true)
 check("pre-existing buffer q restored", restored.desc == "user-q", vim.inspect(restored))
 vim.keymap.del("n", "q", { buffer = buf })
 
--- 4) saving takes ownership: review baseline resets
+-- 3c) frozen baseline survives buffer wipe + reopen (path-keyed round baseline)
+vim.api.nvim_buf_delete(late_buf, { force = true })
+vim.cmd.edit(tmp_late)
+local reopened_late = vim.api.nvim_get_current_buf()
+check(
+	"snapshot survives buffer wipe+reopen",
+	vim.deep_equal(watch.snapshot(reopened_late), { "late one", "late two" }),
+	vim.inspect(watch.snapshot(reopened_late))
+)
+vim.api.nvim_set_current_buf(buf)
+
+-- 4) save keeps the frozen snapshot; the agent delta accumulates across saves
 vim.cmd("write")
 vim.wait(200, function()
 	return false
 end)
-check("save clears snapshot", watch.snapshot(buf) == nil, vim.inspect(watch.snapshot(buf)))
+check("save keeps frozen snapshot", vim.deep_equal(watch.snapshot(buf), original), vim.inspect(watch.snapshot(buf)))
+vim.fn.writefile({
+	"line one",
+	"line TWO changed",
+	"line three",
+	"line four",
+	"line FIVE via rename",
+	"line SIX after save",
+}, tmp)
+local ok_accum = vim.wait(5000, function()
+	return #vim.api.nvim_buf_get_lines(buf, 0, -1, false) == 6
+end, 50)
+check("second agent write after save reloaded", ok_accum)
+check(
+	"snapshot still original after accumulation",
+	vim.deep_equal(watch.snapshot(buf), original),
+	vim.inspect(watch.snapshot(buf))
+)
 
 -- 5) conflict: buffer modified locally, agent writes again -> no clobber
 vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "local edit", "x", "y", "z", "w" })
@@ -140,6 +168,36 @@ end, 50)
 check("conflict recorded", ok2)
 check("modified buffer not clobbered", vim.api.nvim_buf_get_lines(buf, 0, -1, false)[1] == "local edit")
 
+-- 5b) conflict path captures the user's current (unsaved) content as baseline
+local tmp3 = vim.fn.tempname() .. ".lua"
+vim.fn.writefile({ "a", "b" }, tmp3)
+vim.cmd.edit(tmp3)
+local buf3 = vim.api.nvim_get_current_buf()
+vim.wait(300, function()
+	return false
+end) -- let baseline attach settle
+vim.api.nvim_buf_set_lines(buf3, 0, -1, false, { "local a", "local b" })
+vim.wait(200, function()
+	return false
+end)
+vim.fn.writefile({ "agent a", "agent b" }, tmp3)
+local ok_conf3 = vim.wait(5000, function()
+	for _, c in ipairs(watch.changes()) do
+		if c.conflict and c.path == tmp3 then
+			return true
+		end
+	end
+	return false
+end, 50)
+check("fresh-file conflict recorded", ok_conf3, vim.inspect(watch.changes()[1]))
+check(
+	"conflict captures user content as baseline",
+	vim.deep_equal(watch.snapshot(buf3), { "local a", "local b" }),
+	vim.inspect(watch.snapshot(buf3))
+)
+check("conflict buffer not clobbered", vim.deep_equal(vim.api.nvim_buf_get_lines(buf3, 0, -1, false), { "local a", "local b" }))
+vim.api.nvim_set_current_buf(buf)
+
 -- 6) feed renders entries
 watch.toggle_feed()
 local fbuf
@@ -151,14 +209,24 @@ end
 check("feed buffer exists", fbuf ~= nil)
 if fbuf then
 	local text = table.concat(vim.api.nvim_buf_get_lines(fbuf, 0, -1, false), "\n")
-	check("feed lists change + conflict", text:find("conflict", 1, true) ~= nil and text:find("+", 1, true) ~= nil, text)
+	check(
+		"feed lists change + conflict",
+		text:find("conflict", 1, true) ~= nil and text:find("+", 1, true) ~= nil,
+		text
+	)
+	check("feed header mentions review", text:find("review", 1, true) ~= nil, text)
 end
 watch.toggle_feed()
+
+-- 7) mark_reviewed is the only way the frozen baseline advances mid-round
+check("mark_reviewed advances baseline", watch.mark_reviewed(tmp) == true and watch.snapshot(buf) == nil)
+check("mark_reviewed idempotent", watch.mark_reviewed(tmp) == false)
 
 watch.stop()
 check("watch commands removed on stop", vim.api.nvim_get_commands({}).HerdrChanges == nil and vim.api.nvim_get_commands({}).HerdrDiff == nil)
 os.remove(tmp)
 os.remove(tmp_late)
+os.remove(tmp3)
 print(failures == 0 and "WATCH ALL PASS" or (failures .. " FAILURES"))
 if failures > 0 then
 	vim.cmd("cquit 1")

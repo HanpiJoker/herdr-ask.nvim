@@ -9,7 +9,7 @@ semantics and hard-won test lessons that are easy to get wrong.
 
 A Neovim plugin that bridges nvim → [herdr](https://herdr.dev/tui/) TUI agents:
 ask about the code under the cursor, annotate/review spans, watch agent edits
-live, resume recorded sessions, and wake/configure agents. Pure Lua, zero
+live, resume recorded sessions, and configure the default kind/models. Pure Lua, zero
 dependencies, against the `herdr` CLI. Repo: `HanpiJoker/herdr-ask.nvim`.
 
 ## Hard constraints (never violate)
@@ -36,14 +36,14 @@ dependencies, against the `herdr` CLI. Repo: `HanpiJoker/herdr-ask.nvim`.
 
 | module | responsibility |
 |---|---|
-| `init.lua` | ask flow, `_route` (same-tab→project→status→uniqueness→picker), `_launch`, annotation `_deliver`, blocked/timeout recovery, name reservation, resume decision, `wake()` / `change_model()` / restart |
+| `init.lua` | ask flow, `_route` (same-tab→project→status→uniqueness→picker), `_launch`, annotation `_deliver` (auto-launch when no same-tab agent), blocked/timeout recovery, name reservation, resume decision, `set_kind()` / `change_model()` / restart |
 | `context.lua` | `capture`, `visual_span` (`getregionpos`, byte cols), `exit_visual`, `payload`, `diagnostics` (avante semantics), `shorten`, cached `git_root`/`project_match` |
 | `herdr.lua` | async `vim.system`+JSON backend (`run/agents/resolve/ready/unique_name/split/start/wait_idle/prompt/send_text/agent_get/pane_close`); `run` opts `quiet`/`raw` |
 | `comments.lua` | extmark-anchored annotation store, sign-rail/callout render, numbered review format, `file:line` refs |
 | `skills.lua` | per-kind command/skill discovery from the agent's own files; `/`/`@` completion |
 | `sessions.lua` | per-project session store (`sessions.json`), per-kind resume argv (`$ID`), record via `agent get` |
-| `agents.lua` | supported kinds (live from CLI help, cached, static fallback), installed filter, per-kind model argv (`$MODEL`), model store (`models.json`) |
-| `watch.lua` | per-dir `fs_event`+stat fingerprint+debounce, `fs_poll` fallback, race-safe reload, `vim.diff` highlights, conflict protection, live feed, snapshot diff review |
+| `agents.lua` | supported kinds (live from CLI help, cached, static fallback), installed filter, per-kind model argv (`$MODEL`), model store (`models.json`), default-kind store (`kind.json`) |
+| `watch.lua` | per-dir `fs_event`+stat fingerprint+debounce, `fs_poll` fallback, race-safe reload, `vim.diff` highlights, conflict protection, live feed, frozen per-path review baseline + `mark_reviewed` |
 | `ui.lua` | payload preview float, `vim.ui.select` passthrough |
 | `health.lua` | `:checkhealth` env/CLI/version/config probes |
 
@@ -64,6 +64,15 @@ watch commands are registered by `watch.setup`.
   pass to the agent CLI. 24 kinds; the live list is the `[possible values: …]`
   line of `agent start --help`. Canonical executable == kind, except
   `cursor` → `cursor-agent`.
+- `agent start` SHELL-ENCODES the args after `--`: payloads with code fences,
+  newlines or `$` are REJECTED (`invalid_agent_argument`). Never seed a
+  question payload through start args — deliver via `agent prompt` /
+  `pane send-text` once ready. (opencode `--prompt` auto-submits at boot, but
+  only for shell-safe text; a full review payload is not shell-safe.)
+- `agent start` returns success only once the agent is IDLE (the whole first
+  turn) and binds the name only on success; while working, the name is unbound
+  (`agent get` JSON null → `vim.NIL`, which is TRUTHY) — target by pane id.
+  `--timeout` must be >3000 ≤300000 ms; expiry error code is `timeout`.
 - Model flags (verified): opencode/claude/codex `--model <id>`. Others unverified
   → no model argv unless overridden.
 - Resume argv (verified): opencode `--session <id>`, claude `--resume <id>`,
@@ -86,16 +95,27 @@ watch commands are registered by `watch.setup`.
   whole span is FULLY CONTAINED in the captured range; fields content/start_line/
   end_line/severity/source; severity spellings ERROR/WARNING/INFORMATION/HINT;
   multiline spans render `line N-M`; NO count cap.
+- **Default kind**: `set_kind()` / `:HerdrAgent` switches the DEFAULT ask kind
+  and launches NOTHING; persisted `kind.json` wins over setup `kind`; `""`/nil
+  resets to setup; no-arg picker lists supported AND installed kinds.
+- **Watch review baseline** (CodeCompanion round semantics): one frozen
+  snapshot per ABSOLUTE path, captured at the FIRST external change (conflict
+  paths capture the user's unsaved version too); survives saves/buffer
+  wipe/reopen; advances ONLY via explicit `mark_reviewed` (feed `r`). Diff =
+  all changes since baseline, NOT per-line AI authorship. Feed keys: `<CR>`/`d`
+  review, `e` open file, `r` mark reviewed, `q` close.
 - **Annotations**: extmark-anchored (follow edits); same-tab project routing;
-  NEVER launches an agent; blocked refused on paste paths too; `clear_after_send`
-  default true; references never touch pending comments.
+  AUTO-LAUNCH when the tab has no agent (submit prompts after ready; paste
+  stages without Enter) — a BUSY agent is not a reason to create; refs never
+  launch (warn-only with no agent); blocked refused on paste paths too;
+  `clear_after_send` default true; references never touch pending comments.
 
 ## Tests
 
 From the repo root (headless; `nvim -l` skips user config):
 
 ```sh
-nvim -l tests/run.lua          # logic + routing/annotation/resume/wake/model wiring
+nvim -l tests/run.lua          # logic + routing/annotation/resume/set_kind/model wiring
 nvim -l tests/diagnostics.lua  # avante-semantics diagnostics
 nvim -l tests/skills.lua       # per-kind command/skill discovery
 nvim -l tests/comments.lua     # annotation store/extmarks/format

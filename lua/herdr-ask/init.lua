@@ -17,7 +17,7 @@ local agents = require("herdr-ask.agents")
 local M = {}
 
 local defaults = {
-	kind = "opencode", -- default kind for new agents (:HerdrAskNew [kind] overrides)
+	kind = "opencode", -- default kind for new agents (:HerdrAgent persists an override; [kind] args win)
 	direction = "right", -- split direction for new agent panes
 	ratio = nil, -- split ratio (nil = herdr default)
 	cwd = "git_root", -- git_root | file_dir | cwd
@@ -333,7 +333,7 @@ end
 
 function M._launch(opts, ctx, msg)
 	local c = cfg()
-	local kind = opts.kind or c.kind
+	local kind = opts.kind or agents.get_default_kind(c.kind)
 	local git = ctx.git or context.git_info(ctx.path)
 	ctx.git = git -- session record/lookup must use the same project key
 	local cwd = context.launch_cwd(ctx.path, c.cwd, git)
@@ -433,9 +433,10 @@ function M._submit_new(name, kind, pane_id, payload, loc, ctx)
 end
 
 -- ---------------------------------------------------------------------------
--- Wake & model config: :HerdrAgent launches any herdr-supported, locally
--- installed kind (no question); :HerdrModel changes a kind's default model
--- and can restart a live idle agent with session resume + the new model.
+-- Default kind & model config: :HerdrAgent switches the default agent kind
+-- that ask launches (no pane is started); :HerdrModel changes a kind's
+-- default model and can restart a live idle agent with session resume + the
+-- new model.
 
 -- Split + unique name + start; on_ready(ok, name, pane_id). Not-ready waits
 -- for idle (there is no payload to submit here). Failed starts leave the
@@ -483,37 +484,48 @@ local function spawn_agent(kind, cwd, extra, on_ready)
 	end)
 end
 
--- wake(opts): opts.kind skips the picker. Launches in the file's project
--- (unnamed buffers fall back to nvim's cwd) and resumes the recorded session
--- for the kind when one exists. No question is sent.
-function M.wake(opts)
-	opts = opts or {}
+-- set_kind(kind): switch the DEFAULT agent kind for future launches. Nothing
+-- is started here — the choice applies to the next new agent (ask /
+-- :HerdrAskNew without an explicit kind). Persisted in kind.json (wins over
+-- the setup `kind` opt); "" clears back to the setup default. No arg: picker
+-- of herdr-supported AND locally installed kinds (live CLI list).
+function M.set_kind(kind)
 	if vim.env.HERDR_ENV ~= "1" then
 		notify("not inside a herdr pane", vim.log.levels.WARN)
 		return
 	end
-	local function start_kind(kind)
-		local c = cfg()
-		local path = vim.api.nvim_buf_get_name(0)
-		local base = path ~= "" and path or vim.uv.cwd()
-		local git = context.git_info(base)
-		local cwd = context.launch_cwd(base, c.cwd, git)
-		local entry = c.resume and sessions.lookup(base, kind, git) or nil
-		local resume = entry and sessions.resume_args(kind, entry.session_id, c.resume_args)
-		local model = agents.get_model(kind, c.models)
-		if resume then
-			notify(("waking %s agent in %s (resuming %s) …"):format(kind, cwd, entry.session_id))
-		else
-			notify(("waking %s agent in %s …"):format(kind, cwd))
+	local function apply(k)
+		if k == nil then
+			return -- cancelled
 		end
-		spawn_agent(kind, cwd, extra_argv(kind, resume, model), function(ok, name, pane_id)
-			if ok then
-				notify(("agent %s ready (%s, %s)"):format(name, kind, pane_id))
+		if k == "" then
+			if not agents.set_default_kind(nil) then
+				notify("cannot write " .. agents.kind_path(), vim.log.levels.ERROR)
+				return
 			end
+			notify(("default ask agent reset to %s (setup)"):format(cfg().kind))
+			return
+		end
+		agents.supported_kinds(function(supported)
+			if not vim.tbl_contains(supported, k) then
+				notify(
+					("unknown agent kind %s (herdr supports: %s)"):format(k, table.concat(supported, ", ")),
+					vim.log.levels.ERROR
+				)
+				return
+			end
+			if not agents.set_default_kind(k) then
+				notify("cannot write " .. agents.kind_path(), vim.log.levels.ERROR)
+				return
+			end
+			if vim.fn.executable(agents.executable(k)) ~= 1 then
+				notify(("%s is not installed locally; launching it will fail until installed"):format(k), vim.log.levels.WARN)
+			end
+			notify(("default ask agent → %s (applies to new agents)"):format(k))
 		end)
 	end
-	if opts.kind then
-		start_kind(opts.kind)
+	if kind ~= nil then
+		apply(kind)
 		return
 	end
 	agents.installed_kinds(function(kinds)
@@ -521,14 +533,9 @@ function M.wake(opts)
 			notify("no herdr-supported agent is installed locally", vim.log.levels.WARN)
 			return
 		end
-		if #kinds == 1 then
-			start_kind(kinds[1])
-			return
-		end
-		ui.select(kinds, { prompt = "Wake agent (herdr-supported, installed):" }, function(kind)
-			if kind then
-				start_kind(kind)
-			end
+		local current = agents.get_default_kind(cfg().kind)
+		ui.select(kinds, { prompt = ("Default ask agent (current: %s):"):format(current) }, function(k)
+			apply(k)
 		end)
 	end)
 end
@@ -661,8 +668,9 @@ end
 -- ---------------------------------------------------------------------------
 -- Annotations (herdr-nvim workflow): accumulate comments on spans, then send
 -- them all as one numbered review list; references paste a bare file:line at
--- the agent's input cursor. Delivery reuses the same-tab project routing but
--- never launches an agent — pasting into a brand-new one would be surprising.
+-- the agent's input cursor. Delivery reuses the same-tab project routing and
+-- auto-launches an agent when the tab has none (refs excepted — a bare
+-- citation never starts an agent).
 
 local function comment_span(span)
 	local bufnr = vim.api.nvim_get_current_buf()
@@ -748,7 +756,10 @@ end
 -- Delivery funnel for annotations/references: same-tab + project routing like
 -- ask(), picker when ambiguous; blocked targets refuse (send-text into a
 -- dialog would type at it). submit=false pastes WITHOUT Enter (staging).
-function M._deliver(path, build_payload, submit, on_sent)
+-- No same-tab agent at all: annotations launch one and deliver (a busy agent
+-- is NOT a reason to create — routing below handles it); allow_launch=false
+-- (refs) keeps the old warn-only behavior.
+function M._deliver(path, build_payload, submit, on_sent, allow_launch)
 	if vim.env.HERDR_ENV ~= "1" then
 		notify("not inside a herdr pane", vim.log.levels.WARN)
 		return
@@ -761,7 +772,52 @@ function M._deliver(path, build_payload, submit, on_sent)
 			return a.same_tab
 		end, list)
 		if #here == 0 then
-			notify("no agent in this tab; start one with :HerdrAskNew", vim.log.levels.WARN)
+			if allow_launch == false then
+				notify("no agent in this tab; start one with :HerdrAskNew", vim.log.levels.WARN)
+				return
+			end
+			-- No same-tab agent at all: launch one in the file's project and
+			-- deliver to it. (An agent that exists but is busy is NOT a reason to
+			-- create — that case falls through to the routing below.)
+			local c = cfg()
+			local kind = agents.get_default_kind(c.kind)
+			local git = context.git_info(path)
+			local cwd = context.launch_cwd(path, c.cwd, git)
+			local payload = build_payload({ cwd = cwd, kind = kind, status = "idle" })
+			local function launch()
+				-- Launch fresh, wait idle, then submit (prompt) or stage (send-text).
+				-- The payload goes through agent prompt / pane send-text, which
+				-- encode arbitrary text safely — NOT `agent start -- <args>`
+				-- (herdr shell-encodes those and rejects code fences/newlines).
+				spawn_agent(kind, cwd, nil, function(ok, name, pane_id)
+					if not ok then
+						return
+					end
+					local a = { cwd = cwd, kind = kind, pane_id = pane_id, name = name, status = "idle" }
+					local fn = submit and herdr.prompt or herdr.send_text
+					fn(pane_id, payload, function(ok2)
+						if ok2 then
+							if submit and c.resume then
+								sessions.record(path, kind, { pane_id = pane_id, name = name }, git)
+							end
+							on_sent(a, payload)
+						end
+					end)
+				end)
+			end
+			if submit and c.confirm then
+				ui.preview(
+					("new %s agent · %s"):format(kind, vim.fn.fnamemodify(cwd, ":~")),
+					vim.split(payload, "\n"),
+					function(choice)
+						if choice == "submit" then
+							launch()
+						end
+					end
+				)
+			else
+				launch()
+			end
 			return
 		end
 		local git = context.git_info(path)
@@ -864,7 +920,7 @@ function M.ref_range(l1, l2)
 		if vim.bo[bufnr].modified then
 			notify("buffer has unsaved changes — the agent reads the file on disk", vim.log.levels.WARN)
 		end
-	end)
+	end, false)
 end
 
 function M.ref_line()

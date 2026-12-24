@@ -163,9 +163,12 @@ function M.split(opts, cb)
 end
 
 -- Start an agent in a pane; extra_args (after "--") go to the agent CLI
--- (session resume). cb(true, nil) on ready; cb(false, error_code) otherwise.
--- agent_not_ready keeps the name reserved for wait/prompt; it is an expected
--- flow step, so the default error notification is suppressed.
+-- (session resume / model). cb(true, nil) on ready; cb(false, error_code)
+-- otherwise. agent_not_ready keeps the name reserved for wait/prompt; it is an
+-- expected flow step, so the default error notification is suppressed.
+-- NOTE: herdr shell-encodes extra_args, so payloads with code fences/newlines
+-- are rejected (invalid_agent_argument) — never pass a question payload here;
+-- deliver it via agent prompt / pane send-text after the agent is ready.
 function M.start(name, kind, pane_id, cb, extra_args)
 	local argv = { "herdr", "agent", "start", name, "--kind", kind, "--pane", pane_id }
 	if extra_args and #extra_args > 0 then

@@ -509,9 +509,10 @@ do
 	ask.setup({ watch = { enabled = false } })
 end
 
--- wake & model wiring: :HerdrAgent spawns installed kinds (picker or explicit)
--- with resume + model argv; :HerdrModel persists the model and only restarts
--- idle same-tab agents (busy/blocked refused), resuming the session when known.
+-- set_kind & model wiring: :HerdrAgent switches the DEFAULT ask kind (no
+-- launch; persisted kind.json wins over setup; picker of installed kinds);
+-- :HerdrModel persists the model and only restarts idle same-tab agents
+-- (busy/blocked refused), resuming the session when known.
 do
 	local ask = require("herdr-ask")
 	local agents = require("herdr-ask.agents")
@@ -520,9 +521,12 @@ do
 		split = herdr.split,
 		agents = herdr.agents,
 		start = herdr.start,
+		prompt = herdr.prompt,
 		agent_get = herdr.agent_get,
 		pane_close = herdr.pane_close,
 		installed = agents.installed_kinds,
+		supported = agents.supported_kinds,
+		executable = vim.fn.executable,
 		lookup = sessions.lookup,
 		record = sessions.record,
 		select = vim.ui.select,
@@ -538,6 +542,9 @@ do
 	herdr.start = function(_, kind, _, cb, extra)
 		started[#started + 1] = { kind = kind, extra = extra }
 		cb(true, nil)
+	end
+	herdr.prompt = function(_, _, cb)
+		cb(true)
 	end
 	herdr.pane_close = function(pane, cb)
 		closed[#closed + 1] = pane
@@ -563,41 +570,90 @@ do
 			cb(choices[i] or choices[#choices])
 		end
 	end
-	ask.setup({ watch = { enabled = false }, models = { opencode = "m1" } })
+	ask.setup({ watch = { enabled = false }, confirm = false, models = { opencode = "m1" } })
 	sessions.lookup = function()
 		return nil
 	end
 	herdr.agents = function(cb)
 		cb({})
 	end
-	-- explicit kind: model argv reaches agent start
-	reset()
-	ask.wake({ kind = "opencode" })
-	check(
-		"wake: explicit kind passes model argv",
-		started[1] and started[1].kind == "opencode" and vim.deep_equal(started[1].extra, { "--model", "m1" }),
-		vim.inspect(started)
-	)
-	-- picker lists installed kinds and spawns the chosen one
-	reset()
+	local function lctx()
+		return { path = root .. "/README.md", ft = "markdown", l1 = 1, l2 = 1, text = { "x" } }
+	end
+	-- set_kind mocks: supported list (live CLI), installed filter, executables
+	agents.supported_kinds = function(cb)
+		cb({ "opencode", "claude", "codex", "gemini" })
+	end
 	agents.installed_kinds = function(cb)
 		cb({ "opencode", "claude" })
 	end
-	pick("claude")
-	ask.wake({})
+	vim.fn.executable = function(exe)
+		return exe == "opencode" and 1 or 0
+	end
+	-- explicit kind: persists, warns when not installed, launches NOTHING
+	reset()
+	ask.set_kind("claude")
 	check(
-		"wake: picker spawns chosen kind",
-		#picks == 1 and vim.deep_equal(picks[1], { "opencode", "claude" }) and started[1] and started[1].kind == "claude",
+		"set_kind: persists without launching",
+		agents.get_default_kind("opencode") == "claude" and #started == 0 and #closed == 0 and #picks == 0,
+		vim.inspect({ started = started, closed = closed })
+	)
+	check(
+		"set_kind: not-installed warning",
+		vim.iter(notices):any(function(n)
+			return n.level == vim.log.levels.WARN and n.msg:find("not installed", 1, true) ~= nil
+		end),
+		vim.inspect(notices)
+	)
+	-- _launch uses the persisted default kind when opts.kind is absent
+	reset()
+	ask._launch({}, lctx(), "q")
+	check("set_kind: launch uses persisted default", started[1] and started[1].kind == "claude", vim.inspect(started))
+	-- explicit opts.kind wins over the persisted default
+	reset()
+	ask._launch({ kind = "codex" }, lctx(), "q")
+	check("set_kind: explicit kind wins", started[1] and started[1].kind == "codex", vim.inspect(started))
+	-- unknown kind rejected, store unchanged
+	reset()
+	ask.set_kind("bogus")
+	check(
+		"set_kind: unknown kind rejected",
+		agents.get_default_kind("opencode") == "claude" and vim.iter(notices):any(function(n)
+			return n.level == vim.log.levels.ERROR and n.msg:find("unknown agent kind", 1, true) ~= nil
+		end),
+		vim.inspect(notices)
+	)
+	-- "" resets to the setup default
+	reset()
+	ask.set_kind("")
+	check("set_kind: empty resets to setup", agents.get_default_kind("opencode") == "opencode", agents.kind_path())
+	-- picker lists installed kinds and persists the choice (still no launch)
+	reset()
+	pick("claude")
+	ask.set_kind()
+	check(
+		"set_kind: picker persists chosen kind",
+		#picks == 1 and vim.deep_equal(picks[1], { "opencode", "claude" }) and agents.get_default_kind("opencode") == "claude"
+			and #started == 0,
 		vim.inspect({ picks = picks, started = started })
+	)
+	agents.set_default_kind(nil) -- back to the setup default for the model checks
+	-- model argv reaches a normal launch (paste flow; seeding tested below)
+	reset()
+	ask._launch({ kind = "opencode" }, lctx(), "q")
+	check(
+		"model: launch passes model argv",
+		started[1] and started[1].kind == "opencode" and vim.deep_equal(started[1].extra, { "--model", "m1" }),
+		vim.inspect(started)
 	)
 	-- recorded session: resume argv first, then model argv
 	reset()
 	sessions.lookup = function()
 		return { kind = "opencode", session_id = "ses_old" }
 	end
-	ask.wake({ kind = "opencode" })
+	ask._launch({ kind = "opencode" }, lctx(), "q")
 	check(
-		"wake: resume + model argv combined",
+		"model: resume + model argv combined",
 		started[1] and vim.deep_equal(started[1].extra, { "--session", "ses_old", "--model", "m1" }),
 		vim.inspect(started)
 	)
@@ -605,10 +661,15 @@ do
 		return nil
 	end
 	-- model_args override false disables the flag
-	ask.setup({ watch = { enabled = false }, models = { opencode = "m1" }, model_args = { opencode = false } })
+	ask.setup({
+		watch = { enabled = false },
+		confirm = false,
+		models = { opencode = "m1" },
+		model_args = { opencode = false },
+	})
 	reset()
-	ask.wake({ kind = "opencode" })
-	check("wake: model_args=false disables flag", started[1] and started[1].extra == nil, vim.inspect(started))
+	ask._launch({ kind = "opencode" }, lctx(), "q")
+	check("model: model_args=false disables flag", started[1] and started[1].extra == nil, vim.inspect(started))
 	ask.setup({ watch = { enabled = false }, models = { opencode = "m1" } })
 	-- change_model persists, then restarts an idle same-tab agent with resume
 	reset()
@@ -665,10 +726,145 @@ do
 		vim.inspect({ closed = closed, started = started })
 	)
 	agents.set_model("codex", nil) -- clean the isolated store
+	agents.set_default_kind(nil)
 	herdr.split, herdr.agents, herdr.start = saved.split, saved.agents, saved.start
+	herdr.prompt = saved.prompt
 	herdr.agent_get, herdr.pane_close = saved.agent_get, saved.pane_close
 	agents.installed_kinds = saved.installed
+	agents.supported_kinds = saved.supported
+	vim.fn.executable = saved.executable
 	sessions.lookup, sessions.record = saved.lookup, saved.record
+	vim.ui.select, vim.notify = saved.select, saved.notify
+	vim.env.HERDR_ENV, vim.env.HERDR_TAB_ID = saved.env, saved.tab
+	ask.setup({ watch = { enabled = false } })
+end
+
+-- annotation auto-launch: no same-tab agent -> launch one and deliver (submit
+-- prompts after ready; paste stages without Enter); a BUSY agent is not
+-- a reason to create; refs never launch.
+do
+	local ask = require("herdr-ask")
+	local comments = require("herdr-ask.comments")
+	local sessions = require("herdr-ask.sessions")
+	local uim = require("herdr-ask.ui")
+	local saved = {
+		split = herdr.split,
+		agents = herdr.agents,
+		start = herdr.start,
+		prompt = herdr.prompt,
+		send_text = herdr.send_text,
+		agent_get = herdr.agent_get,
+		pane_close = herdr.pane_close,
+		record = sessions.record,
+		preview = uim.preview,
+		select = vim.ui.select,
+		notify = vim.notify,
+		env = vim.env.HERDR_ENV,
+		tab = vim.env.HERDR_TAB_ID,
+	}
+	vim.env.HERDR_ENV, vim.env.HERDR_TAB_ID = "1", "t1"
+	local started, sends, recorded, notices, picks
+	herdr.split = function(_, cb)
+		cb("p9")
+	end
+	herdr.start = function(name, kind, pane, cb, extra)
+		started[#started + 1] = { name = name, kind = kind, pane = pane, extra = extra }
+		cb(true, nil) -- ready: auto-launch then prompts / pastes
+	end
+	herdr.pane_close = function(_, cb)
+		if cb then
+			cb(true)
+		end
+	end
+	herdr.prompt = function(pane, text, cb)
+		sends[#sends + 1] = { how = "submit", pane = pane, text = text }
+		cb(true)
+	end
+	herdr.send_text = function(pane, text, cb)
+		sends[#sends + 1] = { how = "paste", pane = pane, text = text }
+		cb(true)
+	end
+	sessions.record = function(path, kind, info, git)
+		recorded = { path = path, kind = kind, info = info, git = git }
+	end
+	uim.preview = function(_, _, cb)
+		cb("submit")
+	end
+	vim.ui.select = function(items, _, cb)
+		picks[#picks + 1] = items
+		cb(items[1])
+	end
+	vim.notify = function(msg, level)
+		notices[#notices + 1] = { msg = msg, level = level }
+	end
+	local function reset()
+		started, sends, recorded, notices, picks = {}, {}, nil, {}, {}
+	end
+	local buf = vim.api.nvim_create_buf(true, true)
+	vim.api.nvim_set_current_buf(buf)
+	vim.api.nvim_buf_set_name(buf, root .. "/.ann-launch-test.lua")
+	vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "local a = 1", "return a" })
+	local function seed()
+		comments.clear()
+		comments.add(buf, { start_line = 1, end_line = 1 }, "fix this")
+	end
+	ask.setup({ watch = { enabled = false }, confirm = false })
+	-- no agent at all: submit launches fresh, then prompts the formatted review
+	herdr.agents = function(cb)
+		cb({})
+	end
+	seed()
+	reset()
+	ask.send_all({ submit = true })
+	check(
+		"auto-launch: submit launches + prompts a new agent",
+		#started == 1 and started[1].kind == "opencode" and started[1].extra == nil
+			and #sends == 1 and sends[1].how == "submit" and sends[1].text:find("Code review comments", 1, true) ~= nil
+			and comments.count() == 0,
+		vim.inspect({ started = started, sends = sends })
+	)
+	check("auto-launch: session recorded", recorded ~= nil and recorded.info.pane_id == "p9", vim.inspect(recorded))
+	-- no agent at all: paste launches fresh, then stages WITHOUT Enter
+	seed()
+	reset()
+	ask.send_all({ submit = false })
+	check(
+		"auto-launch: paste stages without submit",
+		#started == 1 and started[1].extra == nil and #sends == 1 and sends[1].how == "paste" and comments.count() == 0,
+		vim.inspect({ started = started, sends = sends })
+	)
+	-- busy agent present: NOT a reason to create — routed to the picker
+	herdr.agents = function(cb)
+		cb({ { pane_id = "a1", tab_id = "t1", same_tab = true, kind = "opencode", agent_status = "working", status = "working", cwd = root, name = "a1" } })
+	end
+	seed()
+	reset()
+	ask.send_all({ submit = true })
+	check(
+		"auto-launch: busy agent never triggers a launch",
+		#started == 0 and #picks == 1 and #sends == 1 and sends[1].how == "submit" and sends[1].pane == "a1",
+		vim.inspect({ started = started, picks = picks, sends = sends })
+	)
+	-- refs never launch: no agent -> warn only
+	herdr.agents = function(cb)
+		cb({})
+	end
+	reset()
+	ask.ref_range(1, 1)
+	check(
+		"auto-launch: ref stays warn-only",
+		#started == 0 and #sends == 0 and vim.iter(notices):any(function(n)
+			return n.level == vim.log.levels.WARN and n.msg:find("no agent in this tab", 1, true) ~= nil
+		end),
+		vim.inspect(notices)
+	)
+	comments.clear()
+	vim.api.nvim_buf_delete(buf, { force = true })
+	herdr.split, herdr.agents, herdr.start = saved.split, saved.agents, saved.start
+	herdr.prompt, herdr.send_text = saved.prompt, saved.send_text
+	herdr.agent_get, herdr.pane_close = saved.agent_get, saved.pane_close
+	sessions.record = saved.record
+	uim.preview = saved.preview
 	vim.ui.select, vim.notify = saved.select, saved.notify
 	vim.env.HERDR_ENV, vim.env.HERDR_TAB_ID = saved.env, saved.tab
 	ask.setup({ watch = { enabled = false } })

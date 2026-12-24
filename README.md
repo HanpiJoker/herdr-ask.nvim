@@ -36,19 +36,26 @@ from Neovim, into real herdr panes.
   project; a later ask with no live agent resumes that session instead of
   starting cold (opencode/claude/codex; per-kind argv overridable).
   `:HerdrAskNew` always starts fresh.
-- **Wake & models**: `:HerdrAgent` (`<leader>hA`) wakes any agent kind the
-  running herdr server supports AND you have installed locally — picker, no
-  question, recorded session resumed. `:HerdrModel` (`<leader>hm`) sets a
-  kind's default model (persisted, passed as `--model` on every later
-  launch/resume) and can restart a live idle agent with its session resumed
-  and the new model applied; busy agents are never interrupted.
+- **Default kind & models**: `:HerdrAgent` (`<leader>hA`) switches the DEFAULT
+  agent kind that new asks launch — a picker of kinds the running herdr server
+  supports AND you have installed locally, showing the current default; it
+  launches NOTHING. The choice is persisted (`kind.json`, wins over the setup
+  `kind`); `:HerdrAgent ""` resets to the setup default. `:HerdrModel`
+  (`<leader>hm`) sets a kind's default model (persisted, passed as `--model` on
+  every later launch/resume) and can restart a live idle agent with its session
+  resumed and the new model applied; busy agents are never interrupted.
 - **Live watch**: buffers auto-reload while agents edit — one libuv `fs_event`
   per directory (gitsigns/live-autoread pattern), stat-fingerprint filtered,
   debounced, atomic-write/rename safe, with mtime-poll fallback. Changed lines
   highlighted via `vim.diff`, `+a -r` notifications, gitsigns refresh;
-  `:HerdrChanges` streams a live change feed (`<CR>` jumps, `d` diffs).
-  `:HerdrDiff` opens a native side-by-side review of everything agents changed
-  since your last save. Unsaved buffers are never clobbered — conflicts flagged.
+  `:HerdrChanges` streams a live change feed (`<CR>` review, `e` open file,
+  `r` mark reviewed, `d` diff, `q` close). `:HerdrDiff` opens a native
+  side-by-side review against a FROZEN pre-agent baseline captured at the first
+  external change — it survives your saves and buffer close/reopen, so the
+  agent's incremental delta on top of your own edits stays reviewable; `r`
+  (mark reviewed) advances the baseline. The diff shows all changes since the
+  baseline (not per-line AI authorship). Unsaved buffers are never clobbered —
+  conflicts flagged, and your version is kept as the baseline.
 
 Agents run in herdr panes, not inside Neovim terminals, so herdr keeps full
 lifecycle visibility. Pure Lua, no dependencies; refuses to act outside
@@ -93,7 +100,7 @@ local inside_herdr = vim.env.HERDR_ENV == "1"
     { "<leader>hS", "<cmd>HerdrSubmit<cr>", mode = "n" },
     { "<leader>hi", "<cmd>HerdrRef<cr>", mode = "n" },
     { "<leader>hi", function() require("herdr-ask").ref_selection() end, mode = "x" },
-    -- wake any supported+installed kind / per-kind model config
+    -- switch default ask kind / per-kind model config
     { "<leader>hA", "<cmd>HerdrAgent<cr>", mode = "n" },
     { "<leader>hm", "<cmd>HerdrModel<cr>", mode = "n" },
   },
@@ -178,10 +185,13 @@ comments on code spans, then deliver them all at once.
 
 Comments are extmark-anchored: they follow edits (insertions above shift them,
 deletions collapse them) and render as a sign-column rail + line tint +
-callout. Delivery uses the same same-tab project routing as asking but never
-launches an agent; blocked targets are refused on paste paths too. After a
-successful send the comments are cleared (`clear_after_send = false` keeps
-them). References never touch pending comments.
+callout. Delivery uses the same same-tab project routing as asking. With no
+same-tab agent at all it launches one in the file's project and delivers
+(submit prompts after ready; paste stages without Enter); an agent that exists
+but is busy is not a reason to create. Blocked targets are refused on paste
+paths too. After a successful send the comments are cleared
+(`clear_after_send = false` keeps them). `:HerdrRef` citations never launch
+(warn-only with no agent) and never touch pending comments.
 
 ### Session resume
 
@@ -198,11 +208,11 @@ extend with `resume_args` (e.g. `{ gemini = { "--resume", "$ID" } }`, or
 but still records the new session afterwards. Agents without a herdr session
 integration report no id, so nothing is recorded for them.
 
-### Waking agents & model config
+### Default kind & model config
 
 | what | how |
 |---|---|
-| wake an agent (no question) | `<leader>hA` / `:HerdrAgent [kind]` — picker of kinds the running herdr server supports AND installed locally (read live from the CLI); a lone kind launches directly; a recorded session for the project+kind is resumed |
+| switch default ask kind | `<leader>hA` / `:HerdrAgent [kind]` — picker of kinds the running herdr server supports AND installed locally (read live from the CLI), showing the current default; launches NOTHING; persisted in `kind.json` (wins over setup `kind`); `""` resets to setup |
 | set a kind's model | `<leader>hm` / `:HerdrModel [kind] [model]` — no args: pick kind, type model (empty clears); persisted in `stdpath("data")/herdr-ask/models.json`, wins over setup `models` opts |
 | apply to a running agent | after saving, an idle/done same-tab agent of that kind is offered a restart: same cwd, session resumed, new model applied. Busy/blocked agents are never interrupted — the model applies to the next launch |
 
@@ -216,18 +226,19 @@ pane; the restart offer is how a running agent picks it up.
 
 | what | how |
 |---|---|
-| live change feed | `<leader>hw` / `:HerdrChanges` — `<CR>` jump to first changed line, `d` diff review, `q` close |
-| diff review of a file | `:HerdrDiff [file]` — snapshot before the agent's first edit vs live file, native side-by-side; `]c`/`[c` hunks, `q` close (your own `q` mappings are restored) |
+| live change feed | `<leader>hw` / `:HerdrChanges` — `<CR>` review, `e` open file, `r` mark reviewed, `d` diff review, `q` close |
+| diff review of a file | `:HerdrDiff [file]` — frozen pre-agent baseline captured at the first external change vs live file, native side-by-side; `]c`/`[c` hunks, `q` close (your own `q` mappings are restored) |
 | highlights / notifications | automatic on every external change (`+a -r`, DiffAdd/Change/Delete for 10s) |
-| unsaved buffer | never clobbered — a ⚠ conflict is recorded instead |
+| unsaved buffer | never clobbered — a ⚠ conflict is recorded instead; your version is kept as the baseline |
 
-Saving a file takes ownership: the review baseline resets.
+The review baseline survives saves (frozen per path); it advances only on mark
+reviewed (`r`).
 
 ## Config
 
 | option | default | meaning |
 |---|---|---|
-| `kind` | `"opencode"` | default kind for new agents |
+| `kind` | `"opencode"` | default kind for new agents (`:HerdrAgent` choice persists in `kind.json` and wins) |
 | `direction` | `"right"` | split direction |
 | `ratio` | `nil` | split ratio (herdr default) |
 | `cwd` | `"git_root"` | `git_root` \| `file_dir` \| `cwd` |
@@ -252,17 +263,17 @@ Feature → code (pure Lua, ~3,000 lines + tests):
 | feature | implementation |
 |---|---|
 | commands / gating | `plugin/herdr-ask.lua` — `HERDR_ENV` + Neovim 0.11 guards; ask input/command completion; watch commands registered by `watch.setup` |
-| ask flow, routing, policies | `lua/herdr-ask/init.lua` — `ask()` → `_route()` (same-tab → project → status → uniqueness → picker) → `_confirm_send()` / `_launch()`; annotation delivery `_deliver()` (same routing, never launches, blocked refused); blocked/wait-timeout recovery; concurrent-launch name reservation; session resume decision; wake & model-restart flows (`wake()`, `change_model()`) |
+| ask flow, routing, policies | `lua/herdr-ask/init.lua` — `ask()` → `_route()` (same-tab → project → status → uniqueness → picker) → `_confirm_send()` / `_launch()`; annotation delivery `_deliver()` (same routing; auto-launches when no same-tab agent, refs excepted; blocked refused); blocked/wait-timeout recovery; concurrent-launch name reservation; session resume decision; default-kind & model-restart flows (`set_kind()`, `change_model()`) |
 | selection & payload | `lua/herdr-ask/context.lua` — `capture()`, `visual_span()` (`getregionpos`, byte columns), `exit_visual()` (x-mode mark commit), `payload()`, `diagnostics()` (avante.nvim semantics: fully contained in range, content/lines/severity/source, uncapped), `shorten()` (`vim.fs.relpath`), cached `git_root()` / `project_match()` |
 | herdr CLI backend | `lua/herdr-ask/herdr.lua` — async `vim.system` + JSON (`run/agents/resolve/ready/unique_name/split/start/wait_idle/prompt/send_text/agent_get/pane_close`); expected errors quiet, no payload leak in notifications |
 | preview & picker | `lua/herdr-ask/ui.lua` — payload preview float, `vim.ui.select` passthrough, agent labels with name |
 | annotations | `lua/herdr-ask/comments.lua` — extmark-anchored store (herdr-nvim gravity rules), sign-rail/callout rendering, numbered review formatting, `file:line` references |
 | command/skill completion | `lua/herdr-ask/skills.lua` — reads the agent's own command/skill files per kind (opencode/claude/codex/gemini), deduped, depth-capped; `/`/`@` prefix completion |
 | session memory | `lua/herdr-ask/sessions.lua` — per-project session store (`sessions.json`), per-kind resume argv (`$ID` substitution, overrides), record via `herdr agent get` session identity |
-| kinds & models | `lua/herdr-ask/agents.lua` — supported kinds parsed live from `herdr agent start --help` (cached, static fallback), installed filter via canonical executables, per-kind model argv (`$MODEL`, overrides), persisted model store (`models.json`); wake/restart flows in `init.lua` (`wake()`, `change_model()`) |
+| kinds & models | `lua/herdr-ask/agents.lua` — supported kinds parsed live from `herdr agent start --help` (cached, static fallback), installed filter via canonical executables, per-kind model argv (`$MODEL`, overrides), persisted default-kind store (`kind.json`) alongside the model store (`models.json`); set_kind/restart flows in `init.lua` (`set_kind()`, `change_model()`) |
 | checkhealth | `lua/herdr-ask/health.lua` — environment/CLI/version/config probes, bounded sync CLI calls |
-| live watch | `lua/herdr-ask/watch.lua` — per-directory `fs_event` + stat fingerprint + persistent debounce timer, `fs_poll` fallback in a separate timer slot; baseline seeded on buffer attach; race-safe reload (stat before/after `checktime`); single histogram `vim.diff` for highlights + counts; per-buffer highlight timers; conflict protection; live feed; snapshot diff review with temporary/restored `q` mappings; full teardown on `stop()` |
-| tests | `tests/run.lua` (unit + real-key x-mapping + routing/annotation/resume wiring regressions), `tests/diagnostics.lua`, `tests/skills.lua`, `tests/comments.lua`, `tests/sessions.lua`, `tests/watch.lua` (24 integration checks), `tests/e2e.lua` (live agent paths) |
+| live watch | `lua/herdr-ask/watch.lua` — per-directory `fs_event` + stat fingerprint + persistent debounce timer, `fs_poll` fallback in a separate timer slot; baseline seeded on buffer attach; race-safe reload (stat before/after `checktime`); single histogram `vim.diff` for highlights + counts; per-buffer highlight timers; conflict protection and conflict capture; frozen per-path round baseline (survives saves), `mark_reviewed`; live feed; diff review with temporary/restored `q` mappings; full teardown on `stop()` |
+| tests | `tests/run.lua` (unit + real-key x-mapping + routing/annotation/resume wiring regressions), `tests/diagnostics.lua`, `tests/skills.lua`, `tests/comments.lua`, `tests/sessions.lua`, `tests/watch.lua` (32 integration checks), `tests/e2e.lua` (live agent paths) |
 
 ## Review report
 
@@ -320,12 +331,12 @@ and validates your configuration.
 ## Tests
 
 ```sh
-nvim -l tests/run.lua          # headless unit tests (logic + routing/annotation/resume/wake/model wiring)
+nvim -l tests/run.lua          # headless unit tests (logic + routing/annotation/resume/set_kind/model wiring)
 nvim -l tests/diagnostics.lua  # diagnostics capture/format/payload placement
 nvim -l tests/skills.lua       # command/skill discovery per agent kind
 nvim -l tests/comments.lua     # annotation store/extmarks/formatting
 nvim -l tests/sessions.lua     # session store + per-kind resume argv
-nvim -l tests/agents.lua       # kind discovery + model argv/store
+nvim -l tests/agents.lua       # kind discovery + default-kind/model store
 nvim -l tests/watch.lua        # live watch (fs_event reload/rename/diff-review/conflict/feed)
 # live end-to-end inside herdr (dedicated test tab, auto-closed on exit):
 nvim --headless -l tests/e2e.lua

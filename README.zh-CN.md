@@ -35,17 +35,23 @@
 - **会话续接**：一次成功提问后，按项目记录 agent 的 session id；之后的
   提问若没有存活 agent，则恢复该会话而非从零开始（opencode/claude/codex；
   各 kind 的启动参数可覆盖）。`:HerdrAskNew` 永远全新启动。
-- **唤醒与模型**：`:HerdrAgent`（`<leader>hA`）唤醒当前 herdr 服务器支持
-  且本地已安装的任意 agent kind —— 选择器、不带问题、已记录的会话自动
-  续接。`:HerdrModel`（`<leader>hm`）设置某 kind 的默认 model（持久化，
+- **默认 kind 与模型**：`:HerdrAgent`（`<leader>hA`）切换新提问使用的
+  **默认** agent kind —— 选择器列出当前 herdr 服务器支持**且**你本地已
+  安装的 kind，显示当前默认；**不启动任何 agent**。选择持久化到
+  `kind.json`（优先于 setup 的 `kind`）；`:HerdrAgent ""` 重置回 setup
+  默认。`:HerdrModel`（`<leader>hm`）设置某 kind 的默认 model（持久化，
   之后每次启动/续接以 `--model` 透传），并可对存活的 idle agent 以会话
   续接 + 新 model 重启；忙碌 agent 绝不打断。
 - **实时监视**：agent 编辑文件时缓冲区自动重载 —— 每目录一个 libuv
   `fs_event`（gitsigns/live-autoread 模式），stat 指纹过滤、防抖、
   原子写/重命名安全，带 mtime 轮询兜底。变更行经 `vim.diff` 高亮，
-  `+a -r` 通知，gitsigns 刷新；`:HerdrChanges` 实时变更流（`<CR>` 跳转，
-  `d` 看 diff）。`:HerdrDiff` 打开原生并排评审，覆盖自你上次保存以来
-  agent 的全部改动。未保存的缓冲区绝不被覆盖 —— 冲突会被标记。
+  `+a -r` 通知，gitsigns 刷新；`:HerdrChanges` 实时变更流（`<CR>` 评审，
+  `e` 打开文件，`r` 标记已评审，`d` 看 diff，`q` 关闭）。`:HerdrDiff` 打开
+  原生并排评审，对照首次外部变更时捕获的**冻结** agent 前基线 —— 它跨你的
+  保存与缓冲区关闭/重开保持，因此你在自己编辑之上叠加的 agent 增量始终可
+  评审；`r`（标记已评审）会推进基线。diff 显示相对基线的全部改动（不区分
+  某行是否由 AI 编写）。未保存的缓冲区绝不被覆盖 —— 冲突会被标记，你的
+  版本保留为基线。
 
 Agent 运行在 herdr 窗格里，而不是 Neovim 终端内，herdr 保有完整的生命周期
 可见性。纯 Lua、零依赖；在 `HERDR_ENV=1` 之外拒绝工作。
@@ -88,7 +94,7 @@ local inside_herdr = vim.env.HERDR_ENV == "1"
     { "<leader>hS", "<cmd>HerdrSubmit<cr>", mode = "n" },
     { "<leader>hi", "<cmd>HerdrRef<cr>", mode = "n" },
     { "<leader>hi", function() require("herdr-ask").ref_selection() end, mode = "x" },
-    -- 唤醒任意受支持且已安装的 kind / 各 kind 的 model 配置
+    -- 切换默认提问 kind / 各 kind 的 model 配置
     { "<leader>hA", "<cmd>HerdrAgent<cr>", mode = "n" },
     { "<leader>hm", "<cmd>HerdrModel<cr>", mode = "n" },
   },
@@ -167,9 +173,11 @@ claude `/name`（嵌套 `team:review`）与 `/skill-id`、codex
 | 待处理计数 | `require("herdr-ask").statusline()` → `"● N"`（无批注时为 ""），供 statusline 使用 |
 
 批注以 extmark 锚定：跟随编辑移动（上方插入会推移，删除会收缩），渲染为
-sign 列竖轨 + 行底色 + 提示框。交付使用与提问相同的同 tab 项目路由，但
-绝不启动 agent；贴入路径同样拒绝 blocked 目标。发送成功后批注清空
-（`clear_after_send = false` 可保留）。引用操作不影响待处理批注。
+sign 列竖轨 + 行底色 + 提示框。交付使用与提问相同的同 tab 项目路由。同 tab
+完全没有 agent 时，会在文件所属项目中启动一个并交付（提交时等 agent 就绪
+后再提示；贴入时不按回车）；已有 agent 但忙碌不是新建的理由。贴入路径同样
+拒绝 blocked 目标。发送成功后批注清空（`clear_after_send = false` 可保留）。
+`:HerdrRef` 引用绝不启动 agent（无 agent 时仅告警），且不影响待处理批注。
 
 ### 会话续接
 
@@ -184,11 +192,11 @@ sign 列竖轨 + 行底色 + 提示框。交付使用与提问相同的同 tab �
 禁用某个 kind）。`:HerdrAskNew` 永不续接 —— 但事后仍会记录新会话。没有
 herdr 会话集成的 agent 不上报 id，也就不会被记录。
 
-### 唤醒 agent 与 model 配置
+### 默认 kind 与 model 配置
 
 | 场景 | 操作 |
 |---|---|
-| 唤醒 agent（不带问题） | `<leader>hA` / `:HerdrAgent [kind]` —— 选择器列出当前 herdr 服务器支持**且**本地已安装的 kind（运行时从 CLI 读取）；只有一个已安装 kind 时直接启动；项目+kind 有已记录会话时自动续接 |
+| 切换默认提问 kind | `<leader>hA` / `:HerdrAgent [kind]` —— 选择器列出当前 herdr 服务器支持**且**本地已安装的 kind（运行时从 CLI 读取），显示当前默认；**不启动任何 agent**；持久化到 `kind.json`（优先于 setup 的 `kind`）；`""` 重置回 setup |
 | 设置某 kind 的 model | `<leader>hm` / `:HerdrModel [kind] [model]` —— 无参数：先选 kind 再输入 model（留空清除）；持久化在 `stdpath("data")/herdr-ask/models.json`，优先于 setup 的 `models` 配置 |
 | 应用到运行中的 agent | 保存后，同 tab 该 kind 的 idle/done agent 会被询问是否重启：保持原 cwd、续接会话、应用新 model。忙碌/阻塞的 agent 绝不打断 —— 新 model 在下次启动时生效 |
 
@@ -202,18 +210,18 @@ model 通过 `herdr agent start … -- <参数>` 在该 kind 每次启动/续接
 
 | 场景 | 操作 |
 |---|---|
-| 实时变更流 | `<leader>hw` / `:HerdrChanges` —— `<CR>` 跳到首个变更行，`d` 看 diff，`q` 关闭 |
-| 单文件 diff 评审 | `:HerdrDiff [file]` —— agent 首次编辑前的快照 vs 当前文件，原生并排；`]c`/`[c` 跳 hunk，`q` 关闭（你自己的 `q` 映射会被还原） |
+| 实时变更流 | `<leader>hw` / `:HerdrChanges` —— `<CR>` 评审，`e` 打开文件，`r` 标记已评审，`d` 看 diff，`q` 关闭 |
+| 单文件 diff 评审 | `:HerdrDiff [file]` —— 首次外部变更时捕获的冻结 agent 前基线 vs 当前文件，原生并排；`]c`/`[c` 跳 hunk，`q` 关闭（你自己的 `q` 映射会被还原） |
 | 高亮 / 通知 | 每次外部变更自动触发（`+a -r`，DiffAdd/Change/Delete 持续 10 秒） |
-| 未保存缓冲区 | 绝不覆盖 —— 改为记录一条 ⚠ 冲突 |
+| 未保存缓冲区 | 绝不覆盖 —— 改为记录一条 ⚠ 冲突，你的版本保留为基线 |
 
-保存文件即认领所有权：评审基线随之重置。
+评审基线跨保存保留（按路径冻结）；只有标记已评审（`r`）才推进。
 
 ## 配置
 
 | 选项 | 默认值 | 含义 |
 |---|---|---|
-| `kind` | `"opencode"` | 新 agent 的默认 kind |
+| `kind` | `"opencode"` | 新 agent 的默认 kind（`:HerdrAgent` 的选择持久化到 `kind.json` 并优先生效） |
 | `direction` | `"right"` | 分屏方向 |
 | `ratio` | `nil` | 分屏比例（herdr 默认） |
 | `cwd` | `"git_root"` | `git_root` \| `file_dir` \| `cwd` |
@@ -238,17 +246,17 @@ model 通过 `herdr agent start … -- <参数>` 在该 kind 每次启动/续接
 | 功能 | 实现 |
 |---|---|
 | 命令 / 门控 | `plugin/herdr-ask.lua` —— `HERDR_ENV` + Neovim 0.11 守卫；提问输入/命令补全；监视命令由 `watch.setup` 注册 |
-| 提问流程、路由、策略 | `lua/herdr-ask/init.lua` —— `ask()` → `_route()`（同 tab → 项目 → 状态 → 唯一性 → 选择器）→ `_confirm_send()` / `_launch()`；批注交付 `_deliver()`（同路由，绝不启动，拒绝 blocked）；blocked/超时恢复；并发启动名字预留；会话续接决策；唤醒与 model 重启流程（`wake()`、`change_model()`） |
+| 提问流程、路由、策略 | `lua/herdr-ask/init.lua` —— `ask()` → `_route()`（同 tab → 项目 → 状态 → 唯一性 → 选择器）→ `_confirm_send()` / `_launch()`；批注交付 `_deliver()`（同路由；无同 tab agent 时自动创建，引用除外；拒绝 blocked）；blocked/超时恢复；并发启动名字预留；会话续接决策；默认 kind 与 model 重启流程（`set_kind()`、`change_model()`） |
 | 选区与载荷 | `lua/herdr-ask/context.lua` —— `capture()`、`visual_span()`（`getregionpos`，字节列）、`exit_visual()`（x 模式标记落定）、`payload()`、`diagnostics()`（avante.nvim 语义：完全包含于范围，内容/行号/级别/来源，无上限）、`shorten()`（`vim.fs.relpath`）、缓存的 `git_root()` / `project_match()` |
 | herdr CLI 后端 | `lua/herdr-ask/herdr.lua` —— 异步 `vim.system` + JSON（`run/agents/resolve/ready/unique_name/split/start/wait_idle/prompt/send_text/agent_get/pane_close`）；预期错误静默，通知不泄漏载荷 |
 | 预览与选择器 | `lua/herdr-ask/ui.lua` —— 载荷预览浮窗、`vim.ui.select` 透传、带名字的 agent 标签 |
 | 批注 | `lua/herdr-ask/comments.lua` —— extmark 锚定存储（herdr-nvim 重力规则）、sign 竖轨/提示框渲染、编号评审格式化、`file:line` 引用 |
 | 命令/skill 补全 | `lua/herdr-ask/skills.lua` —— 按 kind 读取 agent 自己的命令/skill 文件（opencode/claude/codex/gemini），去重、限深；`/`/`@` 前缀补全 |
 | 会话记忆 | `lua/herdr-ask/sessions.lua` —— 按项目的会话存储（`sessions.json`）、各 kind 续接参数（`$ID` 替换、覆盖）、经 `herdr agent get` 会话标识记录 |
-| kind 与 model | `lua/herdr-ask/agents.lua` —— 从 `herdr agent start --help` 实时解析受支持的 kind（缓存、静态兜底）、按规范可执行名过滤本地已安装、各 kind model 参数（`$MODEL`、覆盖）、持久化 model 存储（`models.json`）；唤醒/重启流程在 `init.lua`（`wake()`、`change_model()`） |
+| kind 与 model | `lua/herdr-ask/agents.lua` —— 从 `herdr agent start --help` 实时解析受支持的 kind（缓存、静态兜底）、按规范可执行名过滤本地已安装、各 kind model 参数（`$MODEL`、覆盖）、持久化 model 存储（`models.json`）与默认 kind 存储（`kind.json`）；set_kind/重启流程在 `init.lua`（`set_kind()`、`change_model()`） |
 | 健康检查 | `lua/herdr-ask/health.lua` —— 环境/CLI/版本/配置探测，有界同步 CLI 调用 |
-| 实时监视 | `lua/herdr-ask/watch.lua` —— 每目录 `fs_event` + stat 指纹 + 常驻防抖定时器，`fs_poll` 兜底占独立定时器槽；缓冲区挂载时播种基线；竞态安全重载（`checktime` 前后 stat）；单次 `vim.diff` 直方图供高亮与计数；每缓冲区高亮定时器；冲突保护；实时流；快照 diff 评审（临时/还原 `q` 映射）；`stop()` 完整拆除 |
-| 测试 | `tests/run.lua`（单测 + 真实按键 x 映射 + 路由/批注/续接接线回归）、`tests/diagnostics.lua`、`tests/skills.lua`、`tests/comments.lua`、`tests/sessions.lua`、`tests/watch.lua`（24 项集成检查）、`tests/e2e.lua`（真实 agent 路径） |
+| 实时监视 | `lua/herdr-ask/watch.lua` —— 每目录 `fs_event` + stat 指纹 + 常驻防抖定时器，`fs_poll` 兜底占独立定时器槽；缓冲区挂载时播种基线；竞态安全重载（`checktime` 前后 stat）；单次 `vim.diff` 直方图供高亮与计数；每缓冲区高亮定时器；冲突保护与冲突捕获；冻结的逐路径往返基线（跨保存保留）、`mark_reviewed`；实时流；带临时/还原 `q` 映射的 diff 评审；`stop()` 完整拆除 |
+| 测试 | `tests/run.lua`（单测 + 真实按键 x 映射 + 路由/批注/续接接线回归）、`tests/diagnostics.lua`、`tests/skills.lua`、`tests/comments.lua`、`tests/sessions.lua`、`tests/watch.lua`（32 项集成检查）、`tests/e2e.lua`（真实 agent 路径） |
 
 ## 评审报告
 
@@ -300,12 +308,12 @@ git、fs_event 可用性与当前监视后端，并校验你的配置。
 ## 测试
 
 ```sh
-nvim -l tests/run.lua          # 无头单测（逻辑 + 路由/批注/续接/唤醒/model 接线）
+nvim -l tests/run.lua          # 无头单测（逻辑 + 路由/批注/续接/set_kind/model 接线）
 nvim -l tests/diagnostics.lua  # 诊断捕获/格式化/载荷位置
 nvim -l tests/skills.lua       # 各 agent kind 的命令/skill 发现
 nvim -l tests/comments.lua     # 批注存储/extmark/格式化
 nvim -l tests/sessions.lua     # 会话存储 + 各 kind 续接参数
-nvim -l tests/agents.lua       # kind 发现 + model 参数/存储
+nvim -l tests/agents.lua       # kind 发现 + 默认 kind/model 存储
 nvim -l tests/watch.lua        # 实时监视（fs_event 重载/重命名/diff 评审/冲突/流）
 # herdr 内的实机端到端（专用测试 tab，退出时自动关闭）：
 nvim --headless -l tests/e2e.lua
