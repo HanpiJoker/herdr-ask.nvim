@@ -45,13 +45,18 @@
 - **实时监视**：agent 编辑文件时缓冲区自动重载 —— 每目录一个 libuv
   `fs_event`（gitsigns/live-autoread 模式），stat 指纹过滤、防抖、
   原子写/重命名安全，带 mtime 轮询兜底。变更行经 `vim.diff` 高亮，
-  `+a -r` 通知，gitsigns 刷新；`:HerdrChanges` 实时变更流（`<CR>` 评审，
-  `e` 打开文件，`r` 标记已评审，`d` 看 diff，`q` 关闭）。`:HerdrDiff` 打开
-  原生并排评审，对照首次外部变更时捕获的**冻结** agent 前基线 —— 它跨你的
-  保存与缓冲区关闭/重开保持，因此你在自己编辑之上叠加的 agent 增量始终可
-  评审；`r`（标记已评审）会推进基线。diff 显示相对基线的全部改动（不区分
-  某行是否由 AI 编写）。未保存的缓冲区绝不被覆盖 —— 冲突会被标记，你的
-  版本保留为基线。
+  `+a -r` 通知，gitsigns 刷新；`:HerdrChanges` 实时变更流（状态图标、
+  `+a -r`、hunk 数；`<CR>`/`d` 浮窗 hunk 评审，`e` 打开文件，`r` 标记
+  已评审，`?` 快捷键帮助，`q` 关闭）。hunk 评审浮窗一次显示一个 hunk，
+  `a` 采纳 / `R` 回退（回退会写盘，缓冲区有未保存修改时拒绝），
+  `]c`/`[c` 切换，`D` 完整 diff，`q`/`<Esc>` 返回；帮助浮窗列出快捷键。
+  `:HerdrDiff` 打开完整原生并排评审，对照首次外部变更时捕获的**冻结**
+  agent 前基线 —— 它跨你的保存与缓冲区关闭/重开保持，因此你在自己编辑
+  之上叠加的 agent 增量始终可评审；`r`（标记已评审）或采纳最后一个
+  hunk 会推进基线。diff 显示相对基线的全部改动（不区分某行是否由 AI
+  编写）。未保存的缓冲区绝不被覆盖 —— agent 改动会**三方自动合并**进
+  你的缓冲区（`git merge-file`；保留你的修改，重叠 hunk 生成冲突标记，
+  绝不写盘）；无合并基准时退回 ⚠ 冲突警告，你的版本保留为基线。
 
 Agent 运行在 herdr 窗格里，而不是 Neovim 终端内，herdr 保有完整的生命周期
 可见性。纯 Lua、零依赖；在 `HERDR_ENV=1` 之外拒绝工作。
@@ -210,12 +215,13 @@ model 通过 `herdr agent start … -- <参数>` 在该 kind 每次启动/续接
 
 | 场景 | 操作 |
 |---|---|
-| 实时变更流 | `<leader>aw` / `:HerdrChanges` —— `<CR>` 评审，`e` 打开文件，`r` 标记已评审，`d` 看 diff，`q` 关闭 |
-| 单文件 diff 评审 | `:HerdrDiff [file]` —— 首次外部变更时捕获的冻结 agent 前基线 vs 当前文件，原生并排；`]c`/`[c` 跳 hunk，`q` 关闭（你自己的 `q` 映射会被还原） |
+| 实时变更流 | `<leader>aw` / `:HerdrChanges` —— 状态图标（⚠/●/✓）、`+a -r`、hunk 数；`<CR>`/`d` hunk 评审浮窗，`e` 打开文件，`r` 标记已评审，`?` 快捷键帮助，`q` 关闭 |
+| hunk 评审浮窗 | 变更流 `<CR>`/`d` —— 一次一个 hunk（前/后 + 上下文）；`]c`/`[c` 切换，`a` 采纳（推进基线），`R` 回退（写盘，未保存缓冲区拒绝），`D` 完整 diff，`q`/`<Esc>` 返回，`?` 帮助 |
+| 单文件 diff 评审 | `:HerdrDiff [file]` —— 首次外部变更时捕获的冻结 agent 前基线 vs 当前文件，原生并排；`]c`/`[c` 跳 hunk，`a`/`R` 采纳/回退光标处 hunk，`?` 帮助，`q`/`<Esc>` 关闭（你自己的 `q`/`<Esc>` 映射会被还原） |
 | 高亮 / 通知 | 每次外部变更自动触发（`+a -r`，DiffAdd/Change/Delete 持续 10 秒） |
-| 未保存缓冲区 | 绝不覆盖 —— 改为记录一条 ⚠ 冲突，你的版本保留为基线 |
+| 未保存缓冲区 | 绝不覆盖 —— agent 改动三方自动合并进你的缓冲区（`git merge-file`，保留你的修改，重叠处冲突标记，绝不写盘）；无合并基准 → ⚠ 冲突警告，你的版本保留为基线 |
 
-评审基线跨保存保留（按路径冻结）；只有标记已评审（`r`）才推进。
+评审基线跨保存保留（按路径冻结）；标记已评审（`r`）或采纳最后一个 hunk 时推进。
 
 ## 配置
 
@@ -235,7 +241,7 @@ model 通过 `herdr agent start … -- <参数>` 在该 kind 每次启动/续接
 | `resume_args` | `{}` | 各 kind 续接参数覆盖：`{ kind = { …, "$ID" } \| false }` |
 | `models` | `{}` | 各 kind 启动/续接时的默认 model：`{ kind = "model-id" }`（`:HerdrModel` 的选择会持久化并优先生效） |
 | `model_args` | `{}` | 各 kind model 参数覆盖：`{ kind = { …, "$MODEL" } \| false }`（内置：opencode/claude/codex `--model`） |
-| `watch` | `{enabled=true, debounce_ms=150, interval=500, highlight_ms=10000, notify=true, feed_width=48, autoread=true}` | 实时文件同步 + 变更可见性 + diff 评审 |
+| `watch` | `{enabled=true, debounce_ms=150, interval=500, highlight_ms=10000, notify=true, feed_width=36, autoread=true, merge=true}` | 实时文件同步 + 变更可见性 + hunk/diff 评审 + 三方合并 |
 
 逐项帮助：`:help herdr-ask-config`。
 
@@ -255,8 +261,8 @@ model 通过 `herdr agent start … -- <参数>` 在该 kind 每次启动/续接
 | 会话记忆 | `lua/herdr-ask/sessions.lua` —— 按项目的会话存储（`sessions.json`）、各 kind 续接参数（`$ID` 替换、覆盖）、经 `herdr agent get` 会话标识记录 |
 | kind 与 model | `lua/herdr-ask/agents.lua` —— 从 `herdr agent start --help` 实时解析受支持的 kind（缓存、静态兜底）、按规范可执行名过滤本地已安装、各 kind model 参数（`$MODEL`、覆盖）、持久化 model 存储（`models.json`）与默认 kind 存储（`kind.json`）；set_kind/重启流程在 `init.lua`（`set_kind()`、`change_model()`） |
 | 健康检查 | `lua/herdr-ask/health.lua` —— 环境/CLI/版本/配置探测，有界同步 CLI 调用 |
-| 实时监视 | `lua/herdr-ask/watch.lua` —— 每目录 `fs_event` + stat 指纹 + 常驻防抖定时器，`fs_poll` 兜底占独立定时器槽；缓冲区挂载时播种基线；竞态安全重载（`checktime` 前后 stat）；单次 `vim.diff` 直方图供高亮与计数；每缓冲区高亮定时器；冲突保护与冲突捕获；冻结的逐路径往返基线（跨保存保留）、`mark_reviewed`；实时流；带临时/还原 `q` 映射的 diff 评审；`stop()` 完整拆除 |
-| 测试 | `tests/run.lua`（单测 + 真实按键 x 映射 + 路由/批注/续接接线回归）、`tests/diagnostics.lua`、`tests/skills.lua`、`tests/comments.lua`、`tests/sessions.lua`、`tests/watch.lua`（32 项集成检查）、`tests/e2e.lua`（真实 agent 路径） |
+| 实时监视 | `lua/herdr-ask/watch.lua` —— 每目录 `fs_event` + stat 指纹 + 常驻防抖定时器，`fs_poll` 兜底占独立定时器槽；缓冲区挂载时播种基线；竞态安全重载（`checktime` 前后 stat）；单次 `vim.diff` 直方图供高亮与计数；每缓冲区高亮定时器；未保存冲突三方自动合并（`git merge-file`）+ 仅警告兜底；冻结的逐路径往返基线（跨保存保留）、`mark_reviewed`；实时流（图标/hunk 数，宽 36）；浮窗 hunk 评审 + 逐 hunk 采纳/回退；帮助浮窗；带临时/还原 `q`/`<Esc>` 映射的 diff 评审；`stop()` 完整拆除 |
+| 测试 | `tests/run.lua`（单测 + 真实按键 x 映射 + 路由/批注/续接接线回归）、`tests/diagnostics.lua`、`tests/skills.lua`、`tests/comments.lua`、`tests/sessions.lua`、`tests/watch.lua`（153 项集成检查）、`tests/e2e.lua`（真实 agent 路径） |
 
 ## 评审报告
 
@@ -292,9 +298,11 @@ model 通过 `herdr agent start … -- <参数>` 在该 kind 每次启动/续接
     不安全（只查 root 能成功而合并命令 exit 128）；保持分开。
   - 多行引用格式 `file:10:3-12:5` —— 被 herdr-nvim 的引用语义否决：
     多行选区丢弃列号（`file:10-12`）。
-- **验证证据**：单测全过（含 x 模式红/绿回归），监视集成 24/24，实机
-  e2e 对真实 herdr agent 全过（委派、显式目标、选择器、字符列号在 agent
-  侧确认、未出生的外项目仓库）；从 GitHub 全新 lazy.nvim 安装验证通过。
+- **验证证据**：单测全过（438 项，含 x 模式红/绿回归），监视集成 153/153
+  （重载/重命名/三方合并/hunk 采纳回退/变更流），实机 e2e 对真实 herdr
+  agent 12/12 全过（委派、显式目标、选择器、字符列号、诊断、外项目仓库、
+  斜杠命令、批注暂存/自动拉起、会话续接、set_kind、model 配置）；从
+  GitHub 全新 lazy.nvim 安装验证通过。
 - **尚未实机验证**（代码路径已静态检查）：真实 inotify 耗尽下的
   `fs_poll` 兜底、真实忙碌 agent 下的 `on_busy=new/queue`、真实交互 UI
   下的 `:HerdrDiff`。
@@ -314,7 +322,7 @@ nvim -l tests/skills.lua       # 各 agent kind 的命令/skill 发现
 nvim -l tests/comments.lua     # 批注存储/extmark/格式化
 nvim -l tests/sessions.lua     # 会话存储 + 各 kind 续接参数
 nvim -l tests/agents.lua       # kind 发现 + 默认 kind/model 存储
-nvim -l tests/watch.lua        # 实时监视（fs_event 重载/重命名/diff 评审/冲突/流）
+nvim -l tests/watch.lua        # 实时监视（fs_event 重载/重命名/合并/hunk 评审/采纳回退/冲突/流）
 # herdr 内的实机端到端（专用测试 tab，退出时自动关闭）：
 nvim --headless -l tests/e2e.lua
 ```

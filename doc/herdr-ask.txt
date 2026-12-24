@@ -121,8 +121,9 @@ Inside a herdr pane, in a file buffer:
 
 No agent in this project? One is launched automatically in the file's git
 root (unfocused split; your cursor stays in Neovim). While it edits files,
-watch the changes: <leader>aw opens the live feed, d on an entry opens the
-diff review, :HerdrDiff reviews the current file directly.
+watch the changes: <leader>aw opens the live feed, <CR>/d on an entry opens
+the floating hunk review, :HerdrDiff reviews the current file as a full
+side-by-side diff.
 
 ==============================================================================
 5. Usage                                                     *herdr-ask-usage*
@@ -389,34 +390,63 @@ gitsigns.nvim's repo watcher and live-autoread.nvim:
   opening a file is caught. Reloads are race-safe (a write landing during
   the reload is rechecked, never adopted stale).
 - Unmodified buffers reload automatically. A buffer with unsaved edits is
-  NEVER clobbered: a conflict entry (⚠) is recorded and warned instead.
+  NEVER clobbered: by default the agent's disk changes are 3-WAY MERGED
+  into your buffer (|herdr-ask-merge|, git merge-file; base = last saved
+  content, ours = your unsaved edits, theirs = disk). Non-overlapping
+  changes merge in and the buffer stays modified for you to save;
+  overlapping hunks get labeled conflict markers (<<<<<<< your edits /
+  >>>>>>> agent changes). The merge never writes disk. Without a known
+  base, without git, on a deleted file, or with merge=false, the previous
+  behavior applies: a conflict entry (⚠) is recorded and warned, your
+  buffer untouched.
 - Each reload diffs pre/post contents once: added/changed/deleted lines are
   highlighted (DiffAdd/DiffChange/DiffDelete, fading after
   |herdr-ask-highlight_ms|), a notification summarizes `+a -r path`, and
   gitsigns is refreshed.
 - Your own saves never look external; the review baseline survives them
-  (it advances only on mark reviewed — see DIFF REVIEW below).
+  (it advances on mark reviewed or applying the last hunk — see HUNK
+  REVIEW below).
 
 FEED — |:HerdrChanges| (suggested mapping <leader>aw)~
-A live sidebar streaming every external change (time, +a -r, path; conflicts
-marked ⚠), newest first, capped at 100 entries:
-    <CR>/d open the diff review for that file (fallback: open the file)
+A live sidebar (default width 36, |herdr-ask-feed_width|) streaming every
+external change, newest first, capped at 100 entries. One line per entry:
+status icon (⚠ conflict / ● pending review / ✓ reviewed), path, +a -r,
+pending hunk count, time.
+    <CR>/d open the floating hunk review (fallback: open the file)
     e      open the file at the first changed line
     r      mark the file reviewed (advances its review baseline)
+    ?      toggle the keys help float
     q      close the feed
 
-DIFF REVIEW — |:HerdrDiff| [file]~
+HUNK REVIEW — floating preview (feed <CR>/d)~
 A frozen pre-agent baseline is captured per file at its FIRST external
-change and survives your saves and buffer close/reopen, so this opens a
-native side-by-side diff (claudecode.nvim style) of everything changed
-since that baseline — the agent's incremental delta on top of your own
-edits stays reviewable. The baseline advances only when you mark the file
-reviewed (feed `r`). The diff shows all changes since the baseline, not
-per-line AI authorship; on a conflict your unsaved version is kept as the
-baseline.
+change and survives your saves and buffer close/reopen. The feed opens a
+centered float showing ONE hunk at a time (before/after slices with a
+little context, DiffDelete/DiffAdd highlights):
+    ]c / [c   next / previous hunk
+    a         apply the hunk: accept it into the baseline (never touches
+              the file); applying the last hunk completes the round
+    R         revert the hunk: restore the baseline lines and WRITE the
+              file (refused while the buffer has unsaved edits)
+    D         open the full side-by-side diff tab
+    q / <Esc> close the float, back to the feed
+    ?         toggle the keys help float
+The diff shows all changes since the baseline, not per-line AI
+authorship; on a conflict your unsaved version is kept as the baseline.
+
+DIFF REVIEW — |:HerdrDiff| [file]~
+The full native side-by-side diff tab (claudecode.nvim style) of
+everything changed since that frozen baseline — the agent's incremental
+delta on top of your own edits stays reviewable. The baseline advances
+when you mark the file reviewed (feed `r`) or apply its last hunk.
     ]c / [c   move between hunks
-    q         close the review tab (restores any pre-existing buffer-local
-              q mapping — macro recording keeps working)
+    a / R     apply / revert the hunk under the cursor
+    ?         toggle the keys help float
+    q / <Esc> close the review tab (restores any pre-existing buffer-local
+              q/<Esc> mappings — macro recording keeps working)
+
+A small help float listing the keys opens automatically with either
+review surface; ? toggles it, and it closes with its parent.
 
 For hunk-level git review use gitsigns; for full agent-diff staging/commit
 see herdr-gitview.
@@ -517,14 +547,28 @@ require("herdr-ask").statusline()                  *herdr-ask.statusline()*
 WATCH~
 require("herdr-ask.watch").changes()                    *herdr-ask.changes()*
     List of recorded external changes (newest first):
-    { path, buf, time, added, removed, first_line, conflict, display }.
+    { path, buf, time, added, removed, first_line, conflict, display,
+      merged, merge_conflicts }.
 require("herdr-ask.watch").backend()                    *herdr-ask.backend()*
     "fs_event" | "fs_poll" | nil (stopped).
 require("herdr-ask.watch").snapshot([buf])             *herdr-ask.snapshot()*
-    Frozen pre-agent baseline lines kept for :HerdrDiff, or nil.
+    Frozen pre-agent baseline lines kept for review, or nil.
 require("herdr-ask.watch").mark_reviewed(path)     *herdr-ask.mark_reviewed()*
     Advance a path's review baseline to its current content (feed `r`);
     false when the watch is stopped or the path has no baseline.
+require("herdr-ask.watch").hunks(path)                  *herdr-ask.hunks()*
+    Pending review hunks for a path (vim.diff indices of the frozen
+    baseline vs the live buffer); {} when no baseline or buffer unloaded.
+require("herdr-ask.watch").apply_hunk(path, i)      *herdr-ask.apply_hunk()*
+    Accept hunk i into the baseline (the file is never touched); the
+    round completes when the last hunk is applied. Returns ok, err.
+require("herdr-ask.watch").revert_hunk(path, i)    *herdr-ask.revert_hunk()*
+    Restore hunk i's baseline lines and write the file; refused while
+    the buffer has unsaved edits. Returns ok, err.
+require("herdr-ask.watch").review_float([buf])    *herdr-ask.review_float()*
+    Open the floating hunk review for a buffer (feed <CR>/d).
+require("herdr-ask.watch").saved_content(buf)    *herdr-ask.saved_content()*
+    Last content where buffer == disk (the 3-way merge base), or nil.
 
 ==============================================================================
 15. Configuration                                        *herdr-ask-config*
@@ -552,8 +596,9 @@ Passed to setup() / lazy `opts`. Defaults: >lua
         interval = 500,      -- fs_poll fallback interval (ms)
         highlight_ms = 10000,-- changed-line highlight lifetime
         notify = true,       -- +a -r notification per change
-        feed_width = 48,     -- :HerdrChanges sidebar width
+        feed_width = 36,     -- :HerdrChanges sidebar width
         autoread = true,     -- set 'autoread' (restored on watch.stop)
+        merge = true,        -- 3-way merge agent changes into unsaved buffers
       },
     }
 <
@@ -603,9 +648,17 @@ herdr-ask-resume      see |herdr-ask-resume| (session resume section): record
 *herdr-ask-interval*  fs_poll fallback polling interval.
 *herdr-ask-highlight_ms*  lifetime of changed-line highlights.
 *herdr-ask-notify*    per-change +a -r / conflict notifications.
-*herdr-ask-feed_width*  width of the :HerdrChanges sidebar.
+*herdr-ask-feed_width*  width of the :HerdrChanges sidebar (default 36).
 *herdr-ask-autoread*  set 'autoread' while watching (needed for checktime
                     auto-reload); the previous value is restored on stop.
+*herdr-ask-merge*     3-way auto-merge (git merge-file) when an external
+                    change lands on a buffer with unsaved edits: base =
+                    last saved content, ours = your edits, theirs = disk.
+                    Your edits are kept, overlapping hunks get labeled
+                    conflict markers, disk is never written (you save).
+                    Falls back to the warn-only conflict behavior when
+                    the base is unknown, git is missing, the file was
+                    deleted, or this is false.
 
 ==============================================================================
 16. Troubleshooting                                 *herdr-ask-troubleshooting*
@@ -684,7 +737,7 @@ From the plugin root: >sh
     nvim -l tests/comments.lua     # annotation store/extmarks/formatting
     nvim -l tests/sessions.lua     # session store + per-kind resume argv
     nvim -l tests/agents.lua       # kind discovery + default-kind/model store
-    nvim -l tests/watch.lua        # live watch integration (32 checks)
+    nvim -l tests/watch.lua        # live watch integration (153 checks)
     nvim --headless -l tests/e2e.lua   # inside herdr: real agent panes
 <
 The e2e test creates a DEDICATED test tab (never touches the user's tab) and

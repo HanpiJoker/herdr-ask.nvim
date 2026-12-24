@@ -8,7 +8,9 @@
 -- mtime; atime excluded so mere reads never trigger), trailing-debounced, and
 -- handled on the main loop via vim.schedule. If fs_event fails (inotify
 -- limits, network fs), fall back to mtime polling. Unmodified buffers reload
--- automatically; modified buffers are never clobbered — a conflict entry is
+-- automatically; modified buffers are never clobbered — when a merge base is
+-- known and git is available, agent changes are 3-way auto-merged into the
+-- buffer (keeping the user's unsaved edits); otherwise a conflict entry is
 -- recorded instead.
 --
 -- Visibility: vim.diff between pre/post-reload contents highlights changed
@@ -22,12 +24,19 @@
 -- is explicitly completed (mark_reviewed, or watch.stop). :HerdrDiff opens a
 -- native side-by-side diff review (claudecode.nvim style) against that frozen
 -- baseline. Honest scope: the diff shows ALL changes since the baseline, not
--- per-line AI authorship (including any user edits made mid-round).
+-- per-line AI authorship (including any user edits made mid-round). Hunk-level
+-- acceptance advances the frozen baseline; revert restores the live buffer and
+-- writes it through BufWritePost so the watcher's own write never looks like
+-- an external change. Review surfaces: a focused hunk float (primary), the
+-- live feed sidebar and the full side-by-side tab (:HerdrDiff); a corner help
+-- float lists the context's keys.
 local M = {}
 
 local ns = vim.api.nvim_create_namespace("herdr-ask-watch")
 local unpack = table.unpack or unpack
 local uv = vim.uv
+local ESC = vim.api.nvim_replace_termcodes("<Esc>", true, false, true)
+local REVIEW_KEYS = { "q", "<Esc>" }
 
 local state = {
 	backend = nil, -- "fs_event" | "fs_poll"
@@ -37,10 +46,13 @@ local state = {
 	-- debounce callback can never close the poll timer
 	baseline = {}, -- buf -> fingerprint string | false (false = absent)
 	snapshots = {}, -- path -> lines frozen at the first external change of the review round (survives saves and buffer close; advanced only by mark_reviewed)
+	saved_content = {}, -- path -> lines at the last point where buffer == disk (3-way merge base)
 	changes = {}, -- newest first: { path, buf, time, added, removed, first_line, conflict }
 	feed = { buf = nil, win = nil },
 	hl_timers = {}, -- buf -> pending highlight-clear timer
-	saved_q = {}, -- buf -> pre-review buffer-local q mapping (maparg dict)
+	saved_maps = {}, -- buf -> { q = maparg dict, ["<Esc>"] = maparg dict }
+	float_review = nil, -- { buf, win, path, idx, origin, file_buf }
+	help = { buf = nil, win = nil, context = nil },
 	reloading = {}, -- buf -> true while checktime runs (BufReadPost must not
 	-- overwrite the baseline mid-reload)
 	review_tab = nil,
@@ -79,8 +91,10 @@ end
 -- with different algorithms could disagree). Indices: {start_a, count_a,
 -- start_b, count_b}.
 local function diff_indices(old, new)
-	local a = table.concat(old, "\n") .. "\n"
-	local b = table.concat(new, "\n") .. "\n"
+	-- Serialize empty lists as "" (not "\n"): an empty buffer is zero lines,
+	-- whereas "\n" would look like one blank line and shift every index.
+	local a = #old == 0 and "" or table.concat(old, "\n") .. "\n"
+	local b = #new == 0 and "" or table.concat(new, "\n") .. "\n"
 	local ok, idx = pcall(vim.diff, a, b, { result_type = "indices", algorithm = "histogram" })
 	if not ok or type(idx) ~= "table" then
 		return {}
@@ -108,6 +122,66 @@ end
 
 function M.diff_hunks(old, new)
 	return hunks_from_indices(diff_indices(old, new), new)
+end
+
+-- Pure splice: replace the 1-based range [start, start+count-1] with
+-- `replacement` (list of lines) and return a new table. The empty-range
+-- convention matches vim.diff's "indices": when count == 0 this is an
+-- insertion AFTER line `start` (start == 0 inserts at the very beginning).
+-- Input is never mutated.
+function M._replace_range(lines, start, count, replacement)
+	start = math.max(0, math.min(start or 0, #lines))
+	count = math.max(count or 0, 0)
+	local out = {}
+	-- count == 0 inserts AFTER line start; otherwise replace [start, start+count-1].
+	local prefix_end = count == 0 and start or (start - 1)
+	for i = 1, prefix_end do
+		out[#out + 1] = lines[i]
+	end
+	for _, l in ipairs(replacement or {}) do
+		out[#out + 1] = l
+	end
+	local suffix_start = count == 0 and (start + 1) or (start + count)
+	for i = suffix_start, #lines do
+		out[#out + 1] = lines[i]
+	end
+	return out
+end
+
+local function slice(lines, start, count)
+	local out = {}
+	for i = start, start + (count or 0) - 1 do
+		out[#out + 1] = lines[i]
+	end
+	return out
+end
+
+-- Exact-path lookup (bufnr() pattern matching would mis-hit odd filenames).
+local function buffer_for_path(path)
+	for _, b in ipairs(vim.api.nvim_list_bufs()) do
+		if vim.api.nvim_buf_is_loaded(b) and vim.api.nvim_buf_get_name(b) == path then
+			return b
+		end
+	end
+	return nil
+end
+
+local function display_path(path)
+	return vim.fn.fnamemodify(path, ":~:.")
+end
+
+-- Current diff hunks (vim.diff indices) between the frozen baseline and the
+-- live file buffer; {} when there is nothing to review or no loaded buffer.
+function M.hunks(path)
+	local snap = state.snapshots[path]
+	if not snap then
+		return {}
+	end
+	local b = buffer_for_path(path)
+	if not b then
+		return {}
+	end
+	return diff_indices(snap, vim.api.nvim_buf_get_lines(b, 0, -1, false))
 end
 
 local hl = { add = "DiffAdd", change = "DiffChange", delete = "DiffDelete" }
@@ -144,12 +218,29 @@ local function feed_redraw()
 	if not (f.buf and vim.api.nvim_buf_is_valid(f.buf) and f.win and vim.api.nvim_win_is_valid(f.win)) then
 		return
 	end
-	local lines = { "Herdr changes (live) — <CR> review · e file · r reviewed · q close", "" }
+	local lines = { "Herdr changes — <CR> review · e file · r reviewed · ? help · q close", "" }
 	for _, c in ipairs(state.changes) do
 		if c.conflict then
-			lines[#lines + 1] = string.format("%s  ⚠ conflict  %s", c.time, c.display)
+			if c.merge_conflicts then
+				lines[#lines + 1] = string.format("⚠ %s  conflict (%d)  %s", c.display, c.merge_conflicts, c.time)
+			else
+				lines[#lines + 1] = string.format("⚠ %s  conflict  %s", c.display, c.time)
+			end
 		else
-			lines[#lines + 1] = string.format("%s  +%d -%d  %s", c.time, c.added, c.removed, c.display)
+			-- Icon reflects whether a review round is still pending for this
+			-- path; the hunk count is only meaningful with a loaded buffer.
+			local pending = state.snapshots[c.path] ~= nil
+			local line = string.format(
+				"%s %s  +%d -%d",
+				pending and "●" or "✓",
+				c.display,
+				c.added,
+				c.removed
+			)
+			if pending and buffer_for_path(c.path) then
+				line = line .. string.format("  · %d hunks", #M.hunks(c.path))
+			end
+			lines[#lines + 1] = line .. "  " .. c.time
 		end
 	end
 	if #state.changes == 0 then
@@ -168,7 +259,17 @@ local function record(entry)
 	end
 	feed_redraw()
 	if state.opts.notify then
-		if entry.conflict then
+		if entry.conflict and entry.merge_conflicts then
+			vim.notify(
+				("herdr-ask: merged with %d conflict(s) in %s — resolve <<<<<<< markers"):format(
+					entry.merge_conflicts,
+					entry.display
+				),
+				vim.log.levels.WARN
+			)
+		elseif entry.merged then
+			vim.notify(("herdr-ask: merged agent changes into %s (your edits kept)"):format(entry.display))
+		elseif entry.conflict then
 			vim.notify(
 				("herdr-ask: ⚠ %s changed on disk; buffer has unsaved edits (not reloaded)"):format(entry.display),
 				vim.log.levels.WARN
@@ -179,21 +280,196 @@ local function record(entry)
 	end
 end
 
+-- Apply hunk i of the diff to the FROZEN baseline. The live file/buffer is
+-- never touched: accepting an agent hunk advances the review baseline toward
+-- the current content. When no hunks remain the round is complete (snapshot
+-- cleared, like mark_reviewed) so the next external change starts fresh.
+function M.apply_hunk(path, i)
+	if not state.opts then
+		return false, "watch is not running"
+	end
+	local snap = state.snapshots[path]
+	if not snap then
+		return false, "no agent changes recorded"
+	end
+	local b = buffer_for_path(path)
+	if not b then
+		return false, "buffer not loaded"
+	end
+	local cur = vim.api.nvim_buf_get_lines(b, 0, -1, false)
+	local idx = diff_indices(snap, cur)
+	if type(i) ~= "number" or i < 1 or i > #idx then
+		return false, "invalid hunk index"
+	end
+	local sa, ca, sb, cb = unpack(idx[i])
+	local nb = M._replace_range(snap, sa, ca, slice(cur, sb, cb))
+	state.snapshots[path] = nb
+	local display = display_path(path)
+	if #diff_indices(nb, cur) == 0 then
+		state.snapshots[path] = nil
+		feed_redraw()
+		vim.notify(("herdr-ask: applied hunk %d/%d — %s (round complete)"):format(i, #idx, display))
+		return true
+	end
+	feed_redraw()
+	vim.notify(("herdr-ask: applied hunk %d/%d — %s"):format(i, #idx, display))
+	return true
+end
+
+-- Revert hunk i: rewrite the live buffer toward the frozen baseline and write
+-- the file. Refuses on a modified buffer so unsaved user edits are never
+-- clobbered. The write goes through the buffer so BufWritePost updates the
+-- watch fingerprint (our own write must not look like an external change).
+function M.revert_hunk(path, i)
+	if not state.opts then
+		return false, "watch is not running"
+	end
+	local snap = state.snapshots[path]
+	if not snap then
+		return false, "no agent changes recorded"
+	end
+	local b = buffer_for_path(path)
+	if not b then
+		return false, "buffer not loaded"
+	end
+	local cur = vim.api.nvim_buf_get_lines(b, 0, -1, false)
+	local idx = diff_indices(snap, cur)
+	if type(i) ~= "number" or i < 1 or i > #idx then
+		return false, "invalid hunk index"
+	end
+	if vim.bo[b].modified then
+		return false, "buffer has unsaved edits"
+	end
+	local sa, ca, sb, cb = unpack(idx[i])
+	local nc = M._replace_range(cur, sb, cb, slice(snap, sa, ca))
+	vim.api.nvim_buf_set_lines(b, 0, -1, false, nc)
+	local ok, werr = pcall(vim.api.nvim_buf_call, b, function()
+		vim.cmd("write")
+	end)
+	if not ok then
+		return false, "write failed: " .. tostring(werr)
+	end
+	feed_redraw()
+	vim.notify(("herdr-ask: reverted hunk %d/%d — %s"):format(i, #idx, display_path(path)))
+	return true
+end
+
+-- Conflict fallback: keep the user's edits, never reload, warn as before.
+-- Their current (possibly unsaved) content is the review baseline so
+-- subsequent agent writes diff against what the user actually had.
+local function fallback_conflict(buf, path)
+	if state.snapshots[path] == nil then
+		state.snapshots[path] = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+	end
+	state.baseline[buf] = fingerprint(path)
+	record({
+		path = path,
+		buf = buf,
+		time = os.date("%H:%M:%S"),
+		conflict = true,
+	})
+end
+
 local function on_external_change(buf, path, deleted)
 	if vim.bo[buf].modified then
-		-- Conflict: keep the user's edits and do not reload. Their current
-		-- (possibly unsaved) content is the review baseline so subsequent
-		-- agent writes diff against what the user actually had.
-		if state.snapshots[path] == nil then
-			state.snapshots[path] = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+		local base = state.saved_content[path]
+		-- No merge possible (deleted, disabled, no git, unknown base): keep the
+		-- exact old conflict-warning behaviour and never clobber.
+		if deleted or not state.opts.merge or vim.fn.executable("git") ~= 1 or base == nil then
+			fallback_conflict(buf, path)
+			return
 		end
+		local ours = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+		local theirs = vim.fn.readfile(path)
+		-- Capture the review baseline BEFORE overwriting the buffer.
+		if state.snapshots[path] == nil then
+			state.snapshots[path] = ours
+		end
+		local f_ours = vim.fn.tempname()
+		local f_base = vim.fn.tempname()
+		local f_theirs = vim.fn.tempname()
+		vim.fn.writefile(ours, f_ours)
+		vim.fn.writefile(base, f_base)
+		vim.fn.writefile(theirs, f_theirs)
+		-- git merge-file works outside repos too and is synchronous here (small
+		-- text files): exit 0 = clean, >0 = number of conflicts. Errors (binary
+		-- or unreadable inputs) exit 255 with EMPTY stdout; vim.system reports
+		-- unsigned exit codes, so `< 0` never fires. Treat >= 128 as a git error
+		-- (real conflict counts stay far below) and never accept an empty
+		-- merge result for a non-empty buffer — misreading that as a conflict
+		-- would split "" into {} and wipe the user's unsaved buffer.
+		local ok_run, res = pcall(function()
+			return vim
+				.system({
+					"git",
+					"merge-file",
+					"-p",
+					"-L",
+					"your edits",
+					"-L",
+					"last saved",
+					"-L",
+					"agent changes",
+					f_ours,
+					f_base,
+					f_theirs,
+				}, { text = true })
+				:wait()
+		end)
+		pcall(vim.fn.delete, f_ours)
+		pcall(vim.fn.delete, f_base)
+		pcall(vim.fn.delete, f_theirs)
+		if
+			not ok_run
+			or not res
+			or res.stdout == nil
+			or res.code == nil
+			or res.code < 0
+			or res.code >= 128
+			or (res.signal or 0) ~= 0
+			or (res.stdout == "" and #ours > 0)
+		then
+			fallback_conflict(buf, path)
+			return
+		end
+		local merged = vim.split(res.stdout, "\n", { plain = true })
+		if merged[#merged] == "" then
+			table.remove(merged) -- drop trailing-newline element (like readfile)
+		end
+		vim.api.nvim_buf_set_lines(buf, 0, -1, false, merged)
+		-- Buffer intentionally stays modified; disk is NOT written (the user
+		-- saves when ready). Adopt the disk fingerprint so re-running the check
+		-- does not repeatedly re-merge this same external change.
 		state.baseline[buf] = fingerprint(path)
-		record({
-			path = path,
-			buf = buf,
-			time = os.date("%H:%M:%S"),
-			conflict = true,
-		})
+		pcall(function()
+			require("gitsigns").refresh(buf)
+		end)
+		if res.code == 0 then
+			local idx = diff_indices(ours, merged)
+			local added, removed, first = 0, 0, nil
+			for _, h in ipairs(idx) do
+				added = added + h[4]
+				removed = removed + h[2]
+				first = first or h[3]
+			end
+			record({
+				path = path,
+				buf = buf,
+				time = os.date("%H:%M:%S"),
+				added = added,
+				removed = removed,
+				first_line = first or 1,
+				merged = true,
+			})
+		else
+			record({
+				path = path,
+				buf = buf,
+				time = os.date("%H:%M:%S"),
+				conflict = true,
+				merge_conflicts = res.code,
+			})
+		end
 		return
 	end
 	local old = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
@@ -225,6 +501,8 @@ local function on_external_change(buf, path, deleted)
 	end
 	state.baseline[buf] = fp_after
 	local new = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+	-- Buffer == disk again after the reload: this is the new merge base.
+	state.saved_content[path] = new
 	local idx = diff_indices(old, new)
 	local hunks = hunks_from_indices(idx, new)
 	local added, removed, first = 0, 0, nil
@@ -376,6 +654,79 @@ local function sync_watches()
 	end
 end
 
+-- Corner help float: keeps the active surface's keys visible without ever
+-- taking focus/keys (focusable=false). Context picks the key list.
+local HELP_LINES = {
+	float = {
+		"]c/[c  next/prev hunk",
+		"a      apply hunk",
+		"R      revert hunk (writes disk)",
+		"D      full diff tab",
+		"q/Esc  back/close",
+		"?      toggle help",
+	},
+	feed = {
+		"<CR>/d  review (float)",
+		"e      open file",
+		"r      mark reviewed",
+		"q      close",
+		"?      toggle help",
+	},
+	tab = {
+		"q/Esc  close review",
+		"a      apply hunk at cursor",
+		"R      revert hunk at cursor",
+		"?      toggle help",
+	},
+}
+
+local function close_help()
+	local h = state.help
+	if h.win and vim.api.nvim_win_is_valid(h.win) then
+		pcall(vim.api.nvim_win_close, h.win, true)
+	end
+	if h.buf and vim.api.nvim_buf_is_valid(h.buf) then
+		pcall(vim.api.nvim_buf_delete, h.buf, { force = true })
+	end
+	state.help = { buf = nil, win = nil, context = nil }
+end
+
+local function open_help(context)
+	close_help() -- close any existing help first so toggles never leak
+	local lines = HELP_LINES[context]
+	if not lines then
+		return
+	end
+	local buf = vim.api.nvim_create_buf(false, true)
+	vim.bo[buf].buftype = "nofile"
+	vim.bo[buf].bufhidden = "wipe"
+	vim.bo[buf].swapfile = false
+	vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+	vim.bo[buf].modifiable = false
+	local cols = vim.o.columns
+	local win = vim.api.nvim_open_win(buf, false, {
+		relative = "editor",
+		anchor = "NE",
+		row = 1,
+		col = cols - 1,
+		width = math.min(46, math.max(cols - 2, 10)),
+		height = #lines,
+		border = "rounded",
+		title = " keys ",
+		focusable = false,
+		style = "minimal",
+	})
+	state.help = { buf = buf, win = win, context = context }
+end
+
+local function toggle_help(context)
+	if state.help.win and vim.api.nvim_win_is_valid(state.help.win) then
+		close_help()
+		return
+	end
+	open_help(context)
+end
+
 function M.toggle_feed()
 	if not state.opts then
 		vim.notify("herdr-ask: watch is disabled (opts.watch.enabled = false)", vim.log.levels.WARN)
@@ -385,6 +736,9 @@ function M.toggle_feed()
 	if f.win and vim.api.nvim_win_is_valid(f.win) then
 		vim.api.nvim_win_close(f.win, true)
 		f.win = nil
+		if state.help.context == "feed" then
+			close_help()
+		end
 		return
 	end
 	if not (f.buf and vim.api.nvim_buf_is_valid(f.buf)) then
@@ -404,13 +758,12 @@ function M.toggle_feed()
 		-- the frozen pre-agent baseline instead. With no baseline yet, both
 		-- review and open fall back to jumping to the file.
 		local function open_entry(c, want_review)
-			local b = vim.fn.bufnr(c.path)
-			if b == -1 then
-				b = c.buf
-			end
-			if want_review and state.snapshots[c.path] and vim.api.nvim_buf_is_valid(b) then
-				M.review(b)
-				return
+			if want_review and state.snapshots[c.path] then
+				local rb = buffer_for_path(c.path)
+				if rb then
+					M.review_float(rb)
+					return
+				end
 			end
 			-- jump to the file in the previous window
 			vim.cmd("wincmd p")
@@ -443,6 +796,9 @@ function M.toggle_feed()
 				M.mark_reviewed(c.path)
 			end
 		end, { buffer = f.buf })
+		vim.keymap.set("n", "?", function()
+			toggle_help("feed")
+		end, { buffer = f.buf })
 	end
 	f.win = vim.api.nvim_open_win(f.buf, true, { split = "left", width = state.opts.feed_width })
 	vim.wo[f.win].number = false
@@ -451,26 +807,250 @@ function M.toggle_feed()
 	feed_redraw()
 end
 
--- The review maps q in both diff windows, including the user's real file
--- buffer. Those mappings are temporary: save any pre-existing buffer-local q
--- and restore it on every close route (q handler or external :tabclose), so
--- macro recording and the user's own mappings keep working afterwards.
+-- The review maps q and <Esc> in both diff windows, including the user's real
+-- file buffer. Those mappings are temporary: save any pre-existing
+-- buffer-local maps and restore them on every close route (close handler or
+-- external :tabclose), so macro recording and the user's own mappings keep
+-- working afterwards.
 local function restore_review_maps()
-	for b, prev in pairs(state.saved_q) do
+	for b, prev in pairs(state.saved_maps) do
 		if vim.api.nvim_buf_is_valid(b) then
-			pcall(vim.keymap.del, "n", "q", { buffer = b })
-			if prev and prev.buffer == 1 and not vim.tbl_isempty(prev) then
-				pcall(vim.api.nvim_buf_call, b, function()
-					vim.fn.mapset("n", false, prev)
-				end)
+			for _, key in ipairs(REVIEW_KEYS) do
+				pcall(vim.keymap.del, "n", key, { buffer = b })
+				local saved = prev and prev[key]
+				if saved and saved.buffer == 1 and not vim.tbl_isempty(saved) then
+					pcall(vim.api.nvim_buf_call, b, function()
+						vim.fn.mapset("n", false, saved)
+					end)
+				end
 			end
 		end
 	end
-	state.saved_q = {}
+	state.saved_maps = {}
+end
+
+-- Close the hunk float and its help child, restoring focus to the origin
+-- window (the feed when it was opened from there).
+local function close_float_review()
+	local r = state.float_review
+	state.float_review = nil
+	close_help()
+	if not r then
+		return
+	end
+	if r.win and vim.api.nvim_win_is_valid(r.win) then
+		pcall(vim.api.nvim_win_close, r.win, true)
+	end
+	if r.buf and vim.api.nvim_buf_is_valid(r.buf) then
+		pcall(vim.api.nvim_buf_delete, r.buf, { force = true })
+	end
+	local target
+	if r.origin and vim.api.nvim_win_is_valid(r.origin) then
+		target = r.origin
+	elseif state.feed.win and vim.api.nvim_win_is_valid(state.feed.win) then
+		target = state.feed.win
+	end
+	if target then
+		pcall(vim.api.nvim_set_current_win, target)
+	else
+		pcall(vim.cmd, "wincmd p")
+	end
+end
+
+-- Render only the current hunk: baseline (a-side) and current (b-side) slices
+-- with a little context, changed lines highlighted DiffDelete/DiffAdd. Kept
+-- narrow so it reads well in the float.
+local function render_float()
+	local r = state.float_review
+	if not r then
+		return
+	end
+	if not (r.win and vim.api.nvim_win_is_valid(r.win) and r.buf and vim.api.nvim_buf_is_valid(r.buf)) then
+		return
+	end
+	local snap = state.snapshots[r.path]
+	local b = buffer_for_path(r.path)
+	if not snap or not b then
+		close_float_review()
+		return
+	end
+	local cur = vim.api.nvim_buf_get_lines(b, 0, -1, false)
+	local idx = diff_indices(snap, cur)
+	if #idx == 0 then
+		close_float_review()
+		return
+	end
+	if r.idx < 1 then
+		r.idx = 1
+	end
+	if r.idx > #idx then
+		r.idx = #idx
+	end
+	local sa, ca, sb, cb = unpack(idx[r.idx])
+	local lines = {
+		("%s — hunk %d/%d  (+%d -%d)"):format(display_path(r.path), r.idx, #idx, cb, ca),
+	}
+	local hl_marks = {}
+	local ctx = 2
+	lines[#lines + 1] = "── before (agent baseline) ──"
+	local a_end = (ca > 0 and (sa + ca - 1) or sa) + ctx
+	for l = math.max(1, sa - ctx), math.min(#snap, a_end) do
+		lines[#lines + 1] = "  " .. snap[l]
+		if ca > 0 and l >= sa and l <= sa + ca - 1 then
+			hl_marks[#hl_marks + 1] = { #lines, "DiffDelete" }
+		end
+	end
+	lines[#lines + 1] = "── after (current) ──"
+	local b_end = (cb > 0 and (sb + cb - 1) or sb) + ctx
+	for l = math.max(1, sb - ctx), math.min(#cur, b_end) do
+		lines[#lines + 1] = "  " .. cur[l]
+		if cb > 0 and l >= sb and l <= sb + cb - 1 then
+			hl_marks[#hl_marks + 1] = { #lines, "DiffAdd" }
+		end
+	end
+	vim.bo[r.buf].modifiable = true
+	vim.api.nvim_buf_set_lines(r.buf, 0, -1, false, lines)
+	vim.bo[r.buf].modifiable = false
+	pcall(vim.api.nvim_buf_clear_namespace, r.buf, ns, 0, -1)
+	for _, m in ipairs(hl_marks) do
+		pcall(vim.api.nvim_buf_set_extmark, r.buf, ns, m[1] - 1, 0, {
+			end_row = m[1],
+			line_hl_group = m[2],
+			hl_eol = true,
+		})
+	end
+	pcall(vim.api.nvim_win_set_cursor, r.win, { 1, 0 })
+end
+
+-- Primary preview surface: a focused float showing one hunk at a time with
+-- apply/revert actions; D drops to the full side-by-side tab.
+function M.review_float(buf)
+	if not state.opts then
+		vim.notify("herdr-ask: watch is disabled (opts.watch.enabled = false)", vim.log.levels.WARN)
+		return
+	end
+	buf = buf or vim.api.nvim_get_current_buf()
+	if not vim.api.nvim_buf_is_valid(buf) then
+		return
+	end
+	local path = vim.api.nvim_buf_get_name(buf)
+	local display = display_path(path)
+	local snap = state.snapshots[path]
+	if not snap then
+		vim.notify("herdr-ask: no agent changes recorded for " .. display)
+		return
+	end
+	if #M.hunks(path) == 0 then
+		vim.notify("herdr-ask: no pending changes for " .. display)
+		return
+	end
+	close_float_review() -- never leak a previous float
+	local origin = vim.api.nvim_get_current_win()
+	local fbuf = vim.api.nvim_create_buf(false, true)
+	vim.bo[fbuf].buftype = "nofile"
+	vim.bo[fbuf].bufhidden = "wipe"
+	vim.bo[fbuf].swapfile = false
+	vim.bo[fbuf].filetype = vim.bo[buf].filetype
+	local width = math.max(20, math.min(100, vim.o.columns - 8))
+	local height = math.max(6, math.min(30, vim.o.lines - 6))
+	local row = math.max(0, math.floor((vim.o.lines - height) / 2) - 1)
+	local col = math.max(0, math.floor((vim.o.columns - width) / 2))
+	local fwin = vim.api.nvim_open_win(fbuf, true, {
+		relative = "editor",
+		row = row,
+		col = col,
+		width = width,
+		height = height,
+		border = "rounded",
+		title = " herdr review ",
+	})
+	vim.wo[fwin].wrap = false
+	vim.wo[fwin].number = false
+	vim.wo[fwin].relativenumber = false
+	vim.wo[fwin].signcolumn = "no"
+	vim.wo[fwin].cursorline = true
+	state.float_review = { buf = fbuf, win = fwin, path = path, idx = 1, origin = origin, file_buf = buf }
+	render_float()
+	open_help("float")
+	local function step(delta)
+		local r = state.float_review
+		if not r then
+			return
+		end
+		local n = #M.hunks(r.path)
+		if n == 0 then
+			close_float_review()
+			return
+		end
+		r.idx = math.max(1, math.min(n, r.idx + delta))
+		render_float()
+	end
+	vim.keymap.set("n", "]c", function()
+		step(1)
+	end, { buffer = fbuf })
+	vim.keymap.set("n", "[c", function()
+		step(-1)
+	end, { buffer = fbuf })
+	vim.keymap.set("n", "a", function()
+		local r = state.float_review
+		if not r then
+			return
+		end
+		local ok, err = M.apply_hunk(r.path, r.idx)
+		if not ok then
+			if err then
+				vim.notify("herdr-ask: " .. tostring(err), vim.log.levels.WARN)
+			end
+			return
+		end
+		if state.snapshots[r.path] == nil then
+			close_float_review() -- round complete: back to the feed
+		else
+			render_float()
+		end
+	end, { buffer = fbuf })
+	vim.keymap.set("n", "R", function()
+		local r = state.float_review
+		if not r then
+			return
+		end
+		local ok, err = M.revert_hunk(r.path, r.idx)
+		if not ok then
+			if err then
+				vim.notify("herdr-ask: " .. tostring(err), vim.log.levels.WARN)
+			end
+			return
+		end
+		if #M.hunks(r.path) == 0 then
+			close_float_review()
+		else
+			render_float()
+		end
+	end, { buffer = fbuf })
+	vim.keymap.set("n", "D", function()
+		local r = state.float_review
+		if not r then
+			return
+		end
+		local fb = r.file_buf
+		if not (fb and vim.api.nvim_buf_is_valid(fb)) then
+			fb = buffer_for_path(r.path)
+		end
+		close_float_review()
+		if fb then
+			M.review(fb)
+		end
+	end, { buffer = fbuf })
+	vim.keymap.set("n", "q", close_float_review, { buffer = fbuf })
+	vim.keymap.set("n", "<Esc>", close_float_review, { buffer = fbuf })
+	vim.keymap.set("n", "?", function()
+		toggle_help("float")
+	end, { buffer = fbuf })
 end
 
 -- Native diff review (claudecode.nvim style): pre-agent snapshot vs the live
--- file, side by side in a new tab. q closes the review tab.
+-- file, side by side in a new tab. q/Esc close; a/R act on the hunk under
+-- the cursor (right window uses the b-range, left uses the a-range).
 function M.review(buf)
 	if not state.opts then
 		vim.notify("herdr-ask: watch is disabled (opts.watch.enabled = false)", vim.log.levels.WARN)
@@ -483,7 +1063,7 @@ function M.review(buf)
 	local path = vim.api.nvim_buf_get_name(buf)
 	local snap = state.snapshots[path]
 	if not snap then
-		vim.notify("herdr-ask: no agent changes recorded for " .. vim.fn.fnamemodify(path, ":~:."))
+		vim.notify("herdr-ask: no agent changes recorded for " .. display_path(path))
 		return
 	end
 	restore_review_maps() -- a previous review's mappings, if still installed
@@ -507,20 +1087,105 @@ function M.review(buf)
 	vim.api.nvim_win_set_buf(0, buf)
 	vim.cmd("diffthis")
 	local function close_review()
+		close_help()
 		if vim.api.nvim_tabpage_is_valid(review_tab) then
 			vim.api.nvim_set_current_tabpage(review_tab)
 			vim.cmd("tabclose")
 		end
 		restore_review_maps()
+		if state.review_tab == review_tab then
+			state.review_tab = nil
+		end
 		if vim.api.nvim_tabpage_is_valid(origin_tab) then
 			vim.api.nvim_set_current_tabpage(origin_tab)
 		end
 	end
-	for _, b in ipairs({ old, buf }) do
-		state.saved_q[b] = vim.fn.maparg("q", "n", false, true)
-		vim.keymap.set("n", "q", close_review, { buffer = b })
+	local function hunk_under_cursor()
+		local snap_now = state.snapshots[path]
+		if not snap_now then
+			return nil
+		end
+		local cur_win = vim.api.nvim_get_current_win()
+		local cur_buf = vim.api.nvim_win_get_buf(cur_win)
+		local cursor_line = vim.api.nvim_win_get_cursor(cur_win)[1]
+		local live = buffer_for_path(path) or buf
+		if not vim.api.nvim_buf_is_valid(live) then
+			return nil
+		end
+		local live_lines = vim.api.nvim_buf_get_lines(live, 0, -1, false)
+		local idx = diff_indices(snap_now, live_lines)
+		local side_a = cur_buf == old
+		local best, best_dist
+		for i, h in ipairs(idx) do
+			local sa, ca, sb, cb = unpack(h)
+			local start, count
+			if side_a then
+				start, count = sa, ca
+			else
+				start, count = sb, cb
+			end
+			if count > 0 then
+				if cursor_line >= start and cursor_line <= start + count - 1 then
+					return i
+				end
+			else
+				-- Empty range (insertion/delete on one side): nearest start.
+				local dist = math.abs(cursor_line - start)
+				if not best_dist or dist < best_dist then
+					best, best_dist = i, dist
+				end
+			end
+		end
+		return best
 	end
-	vim.notify("herdr-ask: reviewing agent changes — ]c/[c hunks · q close")
+	local function refresh_old()
+		if vim.api.nvim_buf_is_valid(old) then
+			vim.bo[old].modifiable = true
+			vim.api.nvim_buf_set_lines(old, 0, -1, false, state.snapshots[path] or {})
+			vim.bo[old].modifiable = false
+		end
+		pcall(vim.cmd, "diffupdate")
+	end
+	local function act(fn)
+		local hi = hunk_under_cursor()
+		if not hi then
+			vim.notify("herdr-ask: no hunk under cursor", vim.log.levels.WARN)
+			return
+		end
+		local ok, err = fn(path, hi)
+		if not ok then
+			if err then
+				vim.notify("herdr-ask: " .. tostring(err), vim.log.levels.WARN)
+			end
+			return
+		end
+		if state.snapshots[path] == nil then
+			close_review()
+			return
+		end
+		refresh_old()
+	end
+	for _, b in ipairs({ old, buf }) do
+		local saved = {}
+		for _, key in ipairs(REVIEW_KEYS) do
+			local lhs = key == "<Esc>" and ESC or key
+			saved[key] = vim.fn.maparg(lhs, "n", false, true)
+		end
+		state.saved_maps[b] = saved
+		vim.keymap.set("n", "q", close_review, { buffer = b })
+		vim.keymap.set("n", "<Esc>", close_review, { buffer = b })
+		vim.keymap.set("n", "?", function()
+			toggle_help("tab")
+		end, { buffer = b })
+		vim.keymap.set("n", "a", function()
+			act(M.apply_hunk)
+		end, { buffer = b })
+		vim.keymap.set("n", "R", function()
+			act(M.revert_hunk)
+		end, { buffer = b })
+	end
+	open_help("tab")
+	vim.notify("herdr-ask: reviewing — ]c/[c hunks · a apply · R revert · ? help · q/Esc close")
 end
 
 -- The ONLY way the frozen baseline advances during a round (besides
@@ -546,7 +1211,8 @@ function M.setup(opts)
 		interval = 500, -- fs_poll fallback interval (ms)
 		highlight_ms = 10000,
 		notify = true,
-		feed_width = 48,
+		feed_width = 36,
+		merge = true, -- 3-way git merge-file on modified buffers (false = warn only)
 		autoread = true, -- set 'autoread' (restored on stop)
 	}, opts or {})
 	state.backend = "fs_event"
@@ -572,6 +1238,8 @@ function M.setup(opts)
 			local path = vim.api.nvim_buf_get_name(ev.buf)
 			if path ~= "" and path:sub(1, 1) == "/" and vim.bo[ev.buf].buftype == "" then
 				state.baseline[ev.buf] = fingerprint(path)
+				-- Freshly read == disk: the merge base for this buffer.
+				state.saved_content[path] = vim.api.nvim_buf_get_lines(ev.buf, 0, -1, false)
 			end
 		end
 		sync_watches()
@@ -582,7 +1250,12 @@ function M.setup(opts)
 			-- Own writes must not look external. The frozen review baseline
 			-- SURVIVES saves (round semantics — the agent delta accumulates
 			-- until explicitly marked reviewed).
-			state.baseline[ev.buf] = fingerprint(vim.api.nvim_buf_get_name(ev.buf))
+			local path = vim.api.nvim_buf_get_name(ev.buf)
+			state.baseline[ev.buf] = fingerprint(path)
+			-- The just-saved content now equals disk: new merge base.
+			if path ~= "" then
+				state.saved_content[path] = vim.api.nvim_buf_get_lines(ev.buf, 0, -1, false)
+			end
 			sync_watches() -- :write may target a newly watched directory
 		end,
 	})
@@ -606,13 +1279,16 @@ function M.setup(opts)
 			sync_watches()
 		end,
 	})
-	-- Review tab closed by any route (q, :tabclose): restore the q mappings.
+	-- Review tab closed by any route (q/Esc, :tabclose): restore maps + help.
 	vim.api.nvim_create_autocmd("TabClosed", {
 		group = state.group,
 		callback = function()
 			if state.review_tab and not vim.api.nvim_tabpage_is_valid(state.review_tab) then
 				state.review_tab = nil
 				restore_review_maps()
+				if state.help.context == "tab" then
+					close_help()
+				end
 			end
 		end,
 	})
@@ -622,11 +1298,21 @@ function M.setup(opts)
 			M.stop()
 		end,
 	})
+	-- Merge base for buffers already loaded before setup: only trust it when
+	-- the buffer is clean (current == disk); a modified buffer's base is
+	-- unknown, so merging falls back to the conflict warning.
+	for _, b in ipairs(watched_buffers()) do
+		if not vim.bo[b.buf].modified then
+			state.saved_content[b.path] = vim.api.nvim_buf_get_lines(b.buf, 0, -1, false)
+		end
+	end
 	sync_watches()
 	check_all() -- baseline buffers already loaded before setup
 end
 
 function M.stop()
+	close_float_review()
+	close_help()
 	close_handles()
 	close_timer()
 	for _, t in pairs(state.hl_timers) do
@@ -638,6 +1324,8 @@ function M.stop()
 	state.hl_timers = {}
 	restore_review_maps()
 	state.review_tab = nil
+	state.float_review = nil
+	state.help = { buf = nil, win = nil, context = nil }
 	if state.prev_autoread ~= nil then
 		vim.o.autoread = state.prev_autoread
 		state.prev_autoread = nil
@@ -650,6 +1338,7 @@ function M.stop()
 	pcall(vim.api.nvim_del_user_command, "HerdrDiff")
 	state.baseline = {}
 	state.snapshots = {}
+	state.saved_content = {}
 	state.backend = nil
 	state.opts = nil
 end
@@ -670,6 +1359,21 @@ function M.snapshot(buf)
 	end
 	local path = vim.api.nvim_buf_get_name(b)
 	return state.snapshots[path]
+end
+
+-- Merge base (last content where buffer == disk) for a buffer or path.
+function M.saved_content(buf)
+	local path
+	if type(buf) == "string" then
+		path = buf
+	else
+		local b = buf or vim.api.nvim_get_current_buf()
+		if not vim.api.nvim_buf_is_valid(b) then
+			return nil
+		end
+		path = vim.api.nvim_buf_get_name(b)
+	end
+	return state.saved_content[path]
 end
 
 return M

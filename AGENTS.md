@@ -23,7 +23,7 @@ dependencies, against the `herdr` CLI. Repo: `HanpiJoker/herdr-ask.nvim`.
   Blocked targets are refused (picker re-offers); wait-timeout keeps the payload
   and offers a retry.
 - **Live buffer sync must show changes**; never clobber an unsaved buffer
-  (flag a conflict instead).
+  (3-way auto-merge keeps the user's edits; fallback flags a conflict).
 - **No template library of our own**: command/skill completion reads the
   agent's OWN files (`.opencode/commands`, skills dirs, `.claude/commands`,
   `~/.codex/prompts`, `.gemini/commands`).
@@ -43,7 +43,7 @@ dependencies, against the `herdr` CLI. Repo: `HanpiJoker/herdr-ask.nvim`.
 | `skills.lua` | per-kind command/skill discovery from the agent's own files; `/`/`@` completion |
 | `sessions.lua` | per-project session store (`sessions.json`), per-kind resume argv (`$ID`), record via `agent get` |
 | `agents.lua` | supported kinds (live from CLI help, cached, static fallback), installed filter, per-kind model argv (`$MODEL`), model store (`models.json`), default-kind store (`kind.json`) |
-| `watch.lua` | per-dir `fs_event`+stat fingerprint+debounce, `fs_poll` fallback, race-safe reload, `vim.diff` highlights, conflict protection, live feed, frozen per-path review baseline + `mark_reviewed` |
+| `watch.lua` | per-dir `fs_event`+stat fingerprint+debounce, `fs_poll` fallback, race-safe reload, `vim.diff` highlights, 3-way auto-merge on unsaved conflicts, live feed (icons/hunk counts), frozen per-path review baseline + `mark_reviewed`, floating hunk review + per-hunk apply/revert, help float |
 | `ui.lua` | payload preview float, `vim.ui.select` passthrough |
 | `health.lua` | `:checkhealth` env/CLI/version/config probes |
 
@@ -101,9 +101,28 @@ watch commands are registered by `watch.setup`.
 - **Watch review baseline** (CodeCompanion round semantics): one frozen
   snapshot per ABSOLUTE path, captured at the FIRST external change (conflict
   paths capture the user's unsaved version too); survives saves/buffer
-  wipe/reopen; advances ONLY via explicit `mark_reviewed` (feed `r`). Diff =
-  all changes since baseline, NOT per-line AI authorship. Feed keys: `<CR>`/`d`
-  review, `e` open file, `r` mark reviewed, `q` close.
+  wipe/reopen; advances via explicit `mark_reviewed` (feed `r`) OR applying
+  the last hunk. Diff = all changes since baseline, NOT per-line AI
+  authorship. Feed keys: `<CR>`/`d` floating hunk review, `e` open file,
+  `r` mark reviewed, `?` help float, `q` close. Float review: `]c`/`[c`
+  hunks, `a` apply (baseline-only, never touches the file), `R` revert
+  (writes disk; REFUSED on modified buffers), `D` full diff tab, `q`/`<Esc>`
+  back. Tab review (`:HerdrDiff`): `a`/`R` on the hunk under the cursor,
+  `?` help, `q`/`<Esc>` close (both maps saved/restored for macro safety).
+  A help float auto-opens with either review surface and closes with it.
+- **Watch 3-way auto-merge** (`merge=true` default): external change on a
+  MODIFIED buffer → `git merge-file -p` with BASE = `saved_content[path]`
+  (last point where buffer==disk: attach, BufWritePost, clean reload, setup
+  if unmodified), OURS = unsaved buffer, THEIRS = disk. Clean merge keeps
+  both sides; conflicts get labeled markers (`<<<<<<< your edits` /
+  `>>>>>>> agent changes`); the buffer STAYS MODIFIED and disk is NEVER
+  written. Fallback to the old warn-only conflict (buffer untouched) when:
+  deleted, `merge=false`, no git, unknown base, or git error. VERIFIED:
+  `git merge-file` exits 0 clean / >0 conflict count / **255 on error with
+  EMPTY stdout** — vim.system reports unsigned codes, so guard
+  `code >= 128` AND empty-stdout-with-nonempty-ours, else the split of ""
+  wipes the user's buffer. Merge adopts the disk fingerprint (no re-detect)
+  and leaves `saved_content` unchanged.
 - **Annotations**: extmark-anchored (follow edits); same-tab project routing;
   AUTO-LAUNCH when the tab has no agent (submit prompts after ready; paste
   stages without Enter) — a BUSY agent is not a reason to create; refs never
@@ -165,8 +184,9 @@ nvim --headless -l tests/e2e.lua   # INSIDE herdr: dedicated test tab, auto-clos
 ## Backlog / not yet live-verified
 
 - Deferred (not ordered): statusline agent-state component, completion
-  notifications (`agent prompt --wait --until`), `:HerdrAskLast`, per-hunk
-  accept/revert, multi-file staging, target pinning.
+  notifications (`agent prompt --wait --until`), `:HerdrAskLast`,
+  multi-file staging, target pinning. (Per-hunk accept/revert shipped:
+  float/tab review `a`/`R`.)
 - Statically checked but not live-verified: `fs_poll` under real inotify
   exhaustion, `on_busy=new/queue` against genuinely busy agents, `:HerdrDiff`
   under a real interactive UI.
