@@ -8,13 +8,18 @@ running in a real herdr pane — never inside a Neovim terminal, so herdr keeps
 full lifecycle visibility (idle/working/blocked/done).
 
 It combines two workflows:
-- target resolution from herdr-nvim: the lone agent in the workspace, else the
-  lone agent in the current tab, else a |vim.ui.select| picker; resolution is
-  status-aware: only ready (idle/done) agents are auto-targeted, so a busy
-  agent's ongoing turn is never delayed or derailed by default. When every
-  agent is busy, `on_busy` decides: "ask" (default) shows a picker — queue to a
-  specific agent or start a new one; "new" launches directly; "queue" sends
-  anyway (the prompt queues behind the current turn);
+- target resolution from herdr-nvim, made project- and status-aware: candidates
+  are first scoped to the current file's project (same git root, or the file
+  inside the agent's cwd) — an agent in another repo has a different session
+  context and is never auto-targeted. Within the project, only ready
+  (idle/done) agents are auto-targeted (lone workspace agent, else lone
+  same-tab agent, else a |vim.ui.select| picker), so a busy agent's ongoing
+  turn is not delayed or derailed. When every project agent is busy, `on_busy`
+  decides: "ask" (default) shows a queue-or-new picker; "new" launches
+  directly; "queue" sends anyway (queues behind the current turn). When no
+  agent works in this project, `on_foreign` decides: "new" (default) launches
+  one in the file's git root; "ask" offers foreign agents (marked ⚠) plus a
+  new one;
 - delegation from herdr-context: when no agent fits (or |:HerdrAskNew|), split
   an unfocused sibling pane in the file's git root, `herdr agent start` a
   uniquely named agent there, then submit with `herdr agent prompt`.
@@ -77,6 +82,7 @@ CONFIG                                                   *herdr-ask-config*
       cwd = "git_root",      -- git_root | file_dir | cwd
       confirm = true,        -- payload preview before submit
       on_busy = "ask",       -- no ready agent: ask | new | queue
+      on_foreign = "new",    -- no agent in this project: new | ask
       wait_timeout = 60000,  -- idle wait after agent_not_ready
     }
 <
@@ -87,6 +93,9 @@ NOTES                                                     *herdr-ask-notes*
   lines (`path:12-14`).
 - A `blocked` target is refused: inspect its dialog first. A `working` target
   is allowed with a warning; the prompt queues after the current turn.
+- An explicit cross-project send (opts.target or the foreign picker) keeps the
+  absolute path and appends a note telling the agent the file is outside its
+  cwd; the preview warns about the different context.
 - New-agent panes are created unfocused; your cursor stays in Neovim.
 - Tests: `nvim -l tests/run.lua` from the plugin root.
 

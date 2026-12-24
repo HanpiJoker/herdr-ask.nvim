@@ -101,6 +101,17 @@ check(
 
 vim.api.nvim_buf_delete(buf, { force = true })
 
+-- project match (uses the plugin's own git repo)
+local info = context.git_info(root .. "/README.md")
+check("git_info finds plugin repo", info and info.root == root, vim.inspect(info))
+check("match same cwd", context.project_match(root .. "/README.md", info.root, root))
+check("match repo subdir", context.project_match(root .. "/README.md", info.root, root .. "/lua"))
+check("match parent containment", context.project_match(root .. "/README.md", info.root, vim.fs.dirname(root)))
+check("no match foreign dir", not context.project_match(root .. "/README.md", info.root, "/tmp"))
+check("no match empty cwd", not context.project_match(root .. "/README.md", info.root, ""))
+check("non-repo containment", context.project_match("/tmp/x/f.txt", nil, "/tmp/x"))
+check("non-repo sibling no match", not context.project_match("/tmp/x/f.txt", nil, "/tmp/y"))
+
 print(failures == 0 and "ALL PASS" or (failures .. " FAILURES"))
 if failures > 0 then
 	vim.cmd("cquit 1")

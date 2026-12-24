@@ -17,6 +17,7 @@ local defaults = {
 	cwd = "git_root", -- git_root | file_dir | cwd
 	confirm = true, -- preview the payload before submitting
 	on_busy = "ask", -- when no agent is ready: ask (picker) | new (launch) | queue (send anyway)
+	on_foreign = "new", -- when no agent works in this project: new (launch) | ask (picker incl. foreign)
 	wait_timeout = 60000, -- wait for idle after agent_not_ready
 }
 
@@ -88,13 +89,24 @@ function M._route(opts, ctx, msg)
 		if not list then
 			return
 		end
-		if #list == 0 then
-			M._launch(opts, ctx, msg)
+		-- Project-scoped: an agent in another repo/directory has a different
+		-- session context; sending there pollutes both sides.
+		local git = context.git_info(ctx.path)
+		local root = git and git.root or nil
+		local mine = vim.tbl_filter(function(a)
+			return context.project_match(ctx.path, root, a.cwd)
+		end, list)
+		if #mine == 0 then
+			if cfg().on_foreign == "ask" and #list > 0 then
+				M._pick_foreign(opts, ctx, msg, list)
+			else
+				M._launch(opts, ctx, msg)
+			end
 			return
 		end
 		-- Prefer ready (idle/done) agents: prompting a busy one queues behind
 		-- its current turn and mixes topics into its session.
-		local ready = herdr.ready(list)
+		local ready = herdr.ready(mine)
 		if #ready > 0 then
 			local a = herdr.resolve(ready)
 			if a then
@@ -104,19 +116,43 @@ function M._route(opts, ctx, msg)
 			end
 			return
 		end
-		-- Everyone busy: policy decides.
+		-- Everyone in this project is busy: policy decides.
 		local policy = cfg().on_busy
 		if policy == "new" then
 			M._launch(opts, ctx, msg)
 		elseif policy == "queue" then
-			local a = herdr.resolve(list)
+			local a = herdr.resolve(mine)
 			if a then
 				M._confirm_send(opts, ctx, msg, a)
 			else
-				M._pick(opts, ctx, msg, list, true)
+				M._pick(opts, ctx, msg, mine, true)
 			end
 		else -- "ask": explicit choice, queue per agent or start new
-			M._pick(opts, ctx, msg, list, true)
+			M._pick(opts, ctx, msg, mine, true)
+		end
+	end)
+end
+
+-- No agent in this project; offer foreign agents (explicit, marked) or new.
+function M._pick_foreign(opts, ctx, msg, list)
+	local items = vim.list_extend({}, list)
+	items[#items + 1] = { new = true }
+	ui.select(items, {
+		prompt = "No agent in this project — send elsewhere or start new?",
+		format_item = function(x)
+			if x.new then
+				return "➕ New agent in this project…"
+			end
+			return "⚠ " .. ui.display_agent(x)
+		end,
+	}, function(choice)
+		if not choice then
+			return
+		end
+		if choice.new then
+			M._launch(opts, ctx, msg)
+		else
+			M._confirm_send(opts, ctx, msg, choice)
 		end
 	end)
 end
@@ -152,6 +188,15 @@ function M._confirm_send(opts, ctx, msg, agent)
 	end
 	local git = context.git_info(ctx.path)
 	local payload, loc = context.payload(ctx, msg, agent.cwd, git)
+	-- Explicit cross-project send (opts.target / foreign picker): tell the
+	-- agent the file is outside its cwd, and warn in the preview.
+	local foreign = not context.project_match(ctx.path, git and git.root or nil, agent.cwd)
+	if foreign then
+		payload = payload
+			.. "\n\nnote: this file is outside your working directory ("
+			.. agent.cwd
+			.. "); its path above is absolute"
+	end
 	local function send()
 		herdr.prompt(agent.pane_id, payload, function(ok)
 			if ok then
@@ -165,6 +210,10 @@ function M._confirm_send(opts, ctx, msg, agent)
 	end
 	local title = ("→ %s · %s · %s"):format(agent.kind, agent.status, agent.pane_id)
 	local lines = vim.split(payload, "\n")
+	if foreign then
+		table.insert(lines, 1, "⚠ agent works in " .. agent.cwd .. " — different project context")
+		table.insert(lines, 2, "")
+	end
 	if agent.status == "working" then
 		table.insert(lines, 1, "⚠ agent is working; the prompt queues after its current turn")
 		table.insert(lines, 2, "")

@@ -3,11 +3,13 @@
 Ask [herdr](https://herdr.dev/tui/) agents about the code you are looking at —
 from Neovim, into real herdr panes.
 
-- **Resolve**: lone workspace agent → lone same-tab agent → `vim.ui.select`
-  picker (semantics from [herdr-nvim](https://github.com/ChmaraX/herdr-nvim)).
-  Status-aware: only ready (idle/done) agents are auto-targeted; when all are
-  busy, `on_busy` picks the behavior — `ask` (default, queue-or-new picker),
-  `new` (launch), `queue` (send anyway; queues behind the current turn).
+- **Resolve**: project-scoped (same git root / file inside agent cwd), then
+  status-aware (only idle/done auto-targeted), then lone workspace agent →
+  lone same-tab agent → `vim.ui.select` picker (semantics from
+  [herdr-nvim](https://github.com/ChmaraX/herdr-nvim)). All project agents busy
+  → `on_busy`: `ask` (default, queue-or-new picker), `new`, `queue`. No agent
+  in this project → `on_foreign`: `new` (default, launch in the file's git
+  root) or `ask` (foreign agents marked ⚠ + new).
 - **Delegate**: no agent fits, or `:HerdrAskNew [kind]` → unfocused split in the
   file's git root → `herdr agent start` with a unique name → `herdr agent prompt`
   (flow from [herdr-context](https://github.com/makyinmars/herdr-context.nvim)).
@@ -52,6 +54,7 @@ same muscle memory works in both worlds.
 | `cwd` | `"git_root"` | `git_root` \| `file_dir` \| `cwd` |
 | `confirm` | `true` | payload preview before submit |
 | `on_busy` | `"ask"` | no ready agent: `ask` \| `new` \| `queue` |
+| `on_foreign` | `"new"` | no agent in this project: `new` \| `ask` |
 | `wait_timeout` | `60000` | idle wait after `agent_not_ready` |
 
 ## Tests

@@ -73,4 +73,24 @@ require("herdr-ask").ask({})
 assert(wait_for("sent README.md:5"), "picker-path send failed: " .. vim.inspect(messages))
 print("PASS picker resolution send")
 
-print("E2E ALL PASS; cleanup pane: " .. created_pane)
+-- 4) foreign project: no agent in a fresh tmp repo -> auto launch there
+local tmp = vim.fn.tempname()
+vim.fn.mkdir(tmp, "p")
+vim.system({ "git", "-C", tmp, "init", "-q" }):wait()
+vim.fn.writefile({ "-- foreign file", "local x = 1" }, tmp .. "/foreign.lua")
+vim.cmd.edit(tmp .. "/foreign.lua")
+vim.api.nvim_win_set_cursor(0, { 2, 0 })
+messages = {}
+require("herdr-ask").ask({})
+assert(wait_for("sent foreign.lua:2"), "foreign-project delegate failed: " .. vim.inspect(messages))
+local r2 = vim.system({ "herdr", "agent", "list" }, { text = true }):wait()
+local foreign_pane
+for _, a in ipairs(vim.json.decode(r2.stdout).result.agents) do
+	if a.name and a.name:match("^ask%-") and a.cwd == tmp then
+		foreign_pane = a.pane_id
+	end
+end
+assert(foreign_pane, "foreign agent not launched in tmp repo")
+print("PASS foreign-project delegate (pane " .. foreign_pane .. ")")
+
+print("E2E ALL PASS; cleanup panes: " .. created_pane .. " " .. foreign_pane)

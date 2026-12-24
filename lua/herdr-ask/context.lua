@@ -4,8 +4,6 @@
 -- context.
 local M = {}
 
-local unpack = table.unpack or unpack
-
 local function line_text(lnum)
 	return vim.api.nvim_buf_get_lines(0, lnum - 1, lnum, false)[1] or ""
 end
@@ -108,26 +106,49 @@ function M.shorten(path, base)
 	return path
 end
 
--- Git root/branch for a file (sync; local and fast). nil outside a repo.
+-- Git root of a directory (sync; local and fast). nil outside a repo.
+function M.git_root(dir)
+	local ok, r = pcall(function()
+		return vim.system({ "git", "-C", dir, "rev-parse", "--show-toplevel" }, { text = true }):wait(2000)
+	end)
+	if ok and r.code == 0 then
+		return vim.trim(r.stdout)
+	end
+	return nil
+end
+
+local function within(path, dir)
+	return path == dir or path:sub(1, #dir + 1) == dir .. "/"
+end
+
+-- Does an agent at `cwd` share the current file's project?
+-- Same git root (covers repo subdirectories), or the file lives inside the
+-- agent's cwd. A foreign cwd means a different session context: targeting it
+-- would mix topics and misplace references.
+function M.project_match(path, root, cwd)
+	if not cwd or cwd == "" then
+		return false
+	end
+	if root and M.git_root(cwd) == root then
+		return true
+	end
+	return within(path, cwd)
+end
+
+-- Git root/branch for a file. nil outside a repo.
 function M.git_info(path)
 	local dir = vim.fs.dirname(path)
-	local function git(args)
-		local ok, r = pcall(function()
-			return vim.system({ "git", "-C", dir, unpack(args) }, { text = true }):wait(2000)
-		end)
-		if ok and r.code == 0 then
-			return vim.trim(r.stdout)
-		end
-		return nil
-	end
-	local root = git({ "rev-parse", "--show-toplevel" })
+	local root = M.git_root(dir)
 	if not root then
 		return nil
 	end
+	local ok, r = pcall(function()
+		return vim.system({ "git", "-C", dir, "rev-parse", "--abbrev-ref", "HEAD" }, { text = true }):wait(2000)
+	end)
 	return {
 		root = root,
 		root_name = vim.fs.basename(root),
-		branch = git({ "rev-parse", "--abbrev-ref", "HEAD" }) or "?",
+		branch = ok and r.code == 0 and vim.trim(r.stdout) or "?",
 	}
 end
 
