@@ -430,9 +430,11 @@ little context, DiffDelete/DiffAdd highlights):
               file (refused while the buffer has unsaved edits)
     D         open the full side-by-side diff tab
     q / <Esc> close the float, back to the feed
-    ?         toggle the keys help float
-The diff shows all changes since the baseline, not per-line AI
-authorship; on a conflict your unsaved version is kept as the baseline.
+    ?         show/hide the embedded keys footer
+The keys are embedded as a footer INSIDE the float (no separate window
+to overlap it); ? shows/hides them. The diff shows all changes since the
+baseline, not per-line AI authorship; on a conflict your unsaved version
+is kept as the baseline.
 
 DIFF REVIEW — |:HerdrDiff| [file]~
 The full native side-by-side diff tab (claudecode.nvim style) of
@@ -445,8 +447,9 @@ when you mark the file reviewed (feed `r`) or apply its last hunk.
     q / <Esc> close the review tab (restores any pre-existing buffer-local
               q/<Esc> mappings — macro recording keeps working)
 
-A small help float listing the keys opens automatically with either
-review surface; ? toggles it, and it closes with its parent.
+A small help float listing the keys opens automatically with the feed
+and the full diff tab; ? toggles it, and it closes with its parent. The
+floating hunk review embeds its keys instead (see HUNK REVIEW above).
 
 For hunk-level git review use gitsigns; for full agent-diff staging/commit
 see herdr-gitview.
@@ -737,7 +740,7 @@ From the plugin root: >sh
     nvim -l tests/comments.lua     # annotation store/extmarks/formatting
     nvim -l tests/sessions.lua     # session store + per-kind resume argv
     nvim -l tests/agents.lua       # kind discovery + default-kind/model store
-    nvim -l tests/watch.lua        # live watch integration (153 checks)
+    nvim -l tests/watch.lua        # live watch integration (175 checks)
     nvim --headless -l tests/e2e.lua   # inside herdr: real agent panes
 <
 The e2e test creates a DEDICATED test tab (never touches the user's tab) and

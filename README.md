@@ -52,8 +52,8 @@ from Neovim, into real herdr panes.
   counts; `<CR>`/`d` floating hunk review, `e` open file, `r` mark reviewed,
   `?` keys help, `q` close). The hunk review float shows one hunk at a time
   with `a` apply / `R` revert (revert writes disk, refused on unsaved
-  buffers), `]c`/`[c` navigation, `D` full diff, `q`/`<Esc>` back; a help
-  float lists the keys. `:HerdrDiff` opens the full native side-by-side
+  buffers), `]c`/`[c` navigation, `D` full diff, `q`/`<Esc>` back; the keys
+  are embedded in the float footer (`?` shows/hides them). `:HerdrDiff` opens the full native side-by-side
   review against a FROZEN pre-agent baseline captured at the first external
   change — it survives your saves and buffer close/reopen, so the agent's
   incremental delta on top of your own edits stays reviewable; `r` (mark
@@ -234,7 +234,7 @@ pane; the restart offer is how a running agent picks it up.
 | what | how |
 |---|---|
 | live change feed | `<leader>aw` / `:HerdrChanges` — status icons (⚠/●/✓), `+a -r`, hunk counts; `<CR>`/`d` hunk review float, `e` open file, `r` mark reviewed, `?` keys help, `q` close |
-| hunk review float | feed `<CR>`/`d` — one hunk at a time (before/after + context); `]c`/`[c` hunks, `a` apply (advances baseline), `R` revert (writes disk, refused on unsaved buffers), `D` full diff, `q`/`<Esc>` back, `?` help |
+| hunk review float | feed `<CR>`/`d` — one hunk at a time (before/after + context); `]c`/`[c` hunks, `a` apply (advances baseline), `R` revert (writes disk, refused on unsaved buffers), `D` full diff, `q`/`<Esc>` back, `?` show/hide embedded keys |
 | diff review of a file | `:HerdrDiff [file]` — frozen pre-agent baseline captured at the first external change vs live file, native side-by-side; `]c`/`[c` hunks, `a`/`R` apply/revert hunk under cursor, `?` help, `q`/`<Esc>` close (your own `q`/`<Esc>` mappings are restored) |
 | highlights / notifications | automatic on every external change (`+a -r`, DiffAdd/Change/Delete for 10s) |
 | unsaved buffer | never clobbered — agent changes 3-way auto-merged into your buffer (`git merge-file`, your edits kept, conflict markers on overlap, disk never written); no merge base → ⚠ conflict warning, your version kept as the baseline |
@@ -281,7 +281,7 @@ Feature → code (pure Lua, ~3,000 lines + tests):
 | kinds & models | `lua/herdr-ask/agents.lua` — supported kinds parsed live from `herdr agent start --help` (cached, static fallback), installed filter via canonical executables, per-kind model argv (`$MODEL`, overrides), persisted default-kind store (`kind.json`) alongside the model store (`models.json`); set_kind/restart flows in `init.lua` (`set_kind()`, `change_model()`) |
 | checkhealth | `lua/herdr-ask/health.lua` — environment/CLI/version/config probes, bounded sync CLI calls |
 | live watch | `lua/herdr-ask/watch.lua` — per-directory `fs_event` + stat fingerprint + persistent debounce timer, `fs_poll` fallback in a separate timer slot; baseline seeded on buffer attach; race-safe reload (stat before/after `checktime`); single histogram `vim.diff` for highlights + counts; per-buffer highlight timers; 3-way auto-merge (`git merge-file`) on unsaved-buffer conflicts with warn-only fallback; frozen per-path round baseline (survives saves), `mark_reviewed`; live feed (icons/hunk counts, width 36); floating hunk review with per-hunk apply/revert; help float; diff review with temporary/restored `q`/`<Esc>` mappings; full teardown on `stop()` |
-| tests | `tests/run.lua` (unit + real-key x-mapping + routing/annotation/resume wiring regressions), `tests/diagnostics.lua`, `tests/skills.lua`, `tests/comments.lua`, `tests/sessions.lua`, `tests/watch.lua` (153 integration checks), `tests/e2e.lua` (live agent paths) |
+| tests | `tests/run.lua` (unit + real-key x-mapping + routing/annotation/resume wiring regressions), `tests/diagnostics.lua`, `tests/skills.lua`, `tests/comments.lua`, `tests/sessions.lua`, `tests/watch.lua` (175 integration checks), `tests/e2e.lua` (live agent paths) |
 
 ## Review report
 
@@ -321,8 +321,8 @@ live experiments before acceptance:
     repos (exit 128 where root-only succeeds); kept separate.
   - multiline reference format `file:10:3-12:5` — overridden by herdr-nvim
     reference semantics: multiline selections drop columns (`file:10-12`).
-- **Verification evidence**: unit tests ALL PASS (438 checks incl. red/green
-  x-mode regression), watch integration 153/153 (reload/rename/3-way merge/
+- **Verification evidence**: unit tests ALL PASS (460 checks incl. red/green
+  x-mode regression), watch integration 175/175 (reload/rename/3-way merge/
   hunk apply-revert/feed), live e2e 12/12 against real herdr agents (delegate,
   explicit target, picker, charwise columns, diagnostics, foreign repo, slash
   command, annotation staging/auto-launch, session resume, set_kind, model

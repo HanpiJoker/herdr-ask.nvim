@@ -655,16 +655,9 @@ local function sync_watches()
 end
 
 -- Corner help float: keeps the active surface's keys visible without ever
--- taking focus/keys (focusable=false). Context picks the key list.
+-- taking focus/keys (focusable=false). Context picks the key list. The hunk
+-- float embeds its keys as a footer instead (a corner float would overlap it).
 local HELP_LINES = {
-	float = {
-		"]c/[c  next/prev hunk",
-		"a      apply hunk",
-		"R      revert hunk (writes disk)",
-		"D      full diff tab",
-		"q/Esc  back/close",
-		"?      toggle help",
-	},
 	feed = {
 		"<CR>/d  review (float)",
 		"e      open file",
@@ -727,6 +720,18 @@ local function toggle_help(context)
 	open_help(context)
 end
 
+-- Non-float windows in the tabpage of `win`: only these are real splits the
+-- user can close; a float never counts toward "last window" (E444).
+local function nonfloat_win_count(win)
+	local n = 0
+	for _, w in ipairs(vim.api.nvim_tabpage_list_wins(vim.api.nvim_win_get_tabpage(win))) do
+		if vim.api.nvim_win_get_config(w).relative == "" then
+			n = n + 1
+		end
+	end
+	return n
+end
+
 function M.toggle_feed()
 	if not state.opts then
 		vim.notify("herdr-ask: watch is disabled (opts.watch.enabled = false)", vim.log.levels.WARN)
@@ -734,6 +739,24 @@ function M.toggle_feed()
 	end
 	local f = state.feed
 	if f.win and vim.api.nvim_win_is_valid(f.win) then
+		-- E444: a sidebar must never close the tabpage's last window. If the
+		-- feed is the only non-float window, keep the window but turn it into
+		-- a usable empty buffer and drop the feed buffer.
+		if nonfloat_win_count(f.win) <= 1 then
+			local old_buf = f.buf
+			vim.api.nvim_win_call(f.win, function()
+				vim.cmd("enew")
+			end)
+			if old_buf and vim.api.nvim_buf_is_valid(old_buf) then
+				pcall(vim.api.nvim_buf_delete, old_buf, { force = true })
+			end
+			f.win = nil
+			f.buf = nil
+			if state.help.context == "feed" then
+				close_help()
+			end
+			return
+		end
 		vim.api.nvim_win_close(f.win, true)
 		f.win = nil
 		if state.help.context == "feed" then
@@ -765,8 +788,14 @@ function M.toggle_feed()
 					return
 				end
 			end
-			-- jump to the file in the previous window
-			vim.cmd("wincmd p")
+			-- Jump to the file in another window. If the feed is the only
+			-- non-float window, wincmd p would stay in the feed and :edit
+			-- would hijack the sidebar; open a real window first instead.
+			if nonfloat_win_count(vim.api.nvim_get_current_win()) > 1 then
+				vim.cmd("wincmd p")
+			else
+				vim.cmd("rightbelow new")
+			end
 			vim.cmd.edit(vim.fn.fnameescape(c.path))
 			if not c.conflict and c.first_line then
 				pcall(vim.api.nvim_win_set_cursor, 0, { c.first_line, 0 })
@@ -829,12 +858,11 @@ local function restore_review_maps()
 	state.saved_maps = {}
 end
 
--- Close the hunk float and its help child, restoring focus to the origin
--- window (the feed when it was opened from there).
+-- Close the hunk float, restoring focus to the origin window (the feed when
+-- it was opened from there). No help child: the float embeds its own keys.
 local function close_float_review()
 	local r = state.float_review
 	state.float_review = nil
-	close_help()
 	if not r then
 		return
 	end
@@ -857,9 +885,17 @@ local function close_float_review()
 	end
 end
 
+-- Embedded key footer for the hunk float: compact aligned columns that fit
+-- inside the narrow float (no separate help window to overlap it).
+local FLOAT_KEY_LINES = {
+	"]c/[c  next/prev hunk    a  apply hunk",
+	"R      revert (writes)   D  full diff",
+	"q/Esc  back              ?  hide keys",
+}
+
 -- Render only the current hunk: baseline (a-side) and current (b-side) slices
--- with a little context, changed lines highlighted DiffDelete/DiffAdd. Kept
--- narrow so it reads well in the float.
+-- with a little context, changed lines highlighted DiffDelete/DiffAdd, plus
+-- the toggleable keys footer. Kept narrow so it reads well in the float.
 local function render_float()
 	local r = state.float_review
 	if not r then
@@ -867,6 +903,9 @@ local function render_float()
 	end
 	if not (r.win and vim.api.nvim_win_is_valid(r.win) and r.buf and vim.api.nvim_buf_is_valid(r.buf)) then
 		return
+	end
+	if r.show_keys == nil then
+		r.show_keys = true
 	end
 	local snap = state.snapshots[r.path]
 	local b = buffer_for_path(r.path)
@@ -887,8 +926,10 @@ local function render_float()
 		r.idx = #idx
 	end
 	local sa, ca, sb, cb = unpack(idx[r.idx])
+	-- When the footer is hidden keep `? keys` discoverable in the header.
+	local hint = r.show_keys and "" or "  · ? keys"
 	local lines = {
-		("%s — hunk %d/%d  (+%d -%d)"):format(display_path(r.path), r.idx, #idx, cb, ca),
+		("%s — hunk %d/%d  (+%d -%d)%s"):format(display_path(r.path), r.idx, #idx, cb, ca, hint),
 	}
 	local hl_marks = {}
 	local ctx = 2
@@ -908,6 +949,26 @@ local function render_float()
 			hl_marks[#hl_marks + 1] = { #lines, "DiffAdd" }
 		end
 	end
+	if r.show_keys then
+		lines[#lines + 1] = "── keys ──"
+		for _, kl in ipairs(FLOAT_KEY_LINES) do
+			lines[#lines + 1] = kl
+		end
+	end
+	-- Resize the float to fit header + hunk + footer, capped; taller content
+	-- scrolls inside the window.
+	local max_h = math.max(3, math.min(30, vim.o.lines - 6))
+	local h = math.max(3, math.min(max_h, #lines))
+	local row = math.max(0, math.floor((vim.o.lines - h) / 2) - 1)
+	-- Reconfiguring a float requires relative + row/col to be valid; keep the
+	-- existing column so the horizontal position never jumps.
+	local cfg = vim.api.nvim_win_get_config(r.win)
+	pcall(vim.api.nvim_win_set_config, r.win, {
+		relative = "editor",
+		row = row,
+		col = cfg.col or 0,
+		height = h,
+	})
 	vim.bo[r.buf].modifiable = true
 	vim.api.nvim_buf_set_lines(r.buf, 0, -1, false, lines)
 	vim.bo[r.buf].modifiable = false
@@ -945,6 +1006,7 @@ function M.review_float(buf)
 		return
 	end
 	close_float_review() -- never leak a previous float
+	close_help() -- a leftover feed/tab help float would overlap; float embeds its keys
 	local origin = vim.api.nvim_get_current_win()
 	local fbuf = vim.api.nvim_create_buf(false, true)
 	vim.bo[fbuf].buftype = "nofile"
@@ -969,9 +1031,16 @@ function M.review_float(buf)
 	vim.wo[fwin].relativenumber = false
 	vim.wo[fwin].signcolumn = "no"
 	vim.wo[fwin].cursorline = true
-	state.float_review = { buf = fbuf, win = fwin, path = path, idx = 1, origin = origin, file_buf = buf }
+	state.float_review = {
+		buf = fbuf,
+		win = fwin,
+		path = path,
+		idx = 1,
+		origin = origin,
+		file_buf = buf,
+		show_keys = true, -- embedded keys footer visible by default
+	}
 	render_float()
-	open_help("float")
 	local function step(delta)
 		local r = state.float_review
 		if not r then
@@ -1044,7 +1113,13 @@ function M.review_float(buf)
 	vim.keymap.set("n", "q", close_float_review, { buffer = fbuf })
 	vim.keymap.set("n", "<Esc>", close_float_review, { buffer = fbuf })
 	vim.keymap.set("n", "?", function()
-		toggle_help("float")
+		local r = state.float_review
+		if not r then
+			return
+		end
+		-- Toggle the embedded footer only; never open a separate help window.
+		r.show_keys = not r.show_keys
+		render_float()
 	end, { buffer = fbuf })
 end
 
@@ -1344,6 +1419,10 @@ function M.stop()
 end
 
 -- Introspection for tests/statusline.
+function M._state()
+	return state
+end
+
 function M.changes()
 	return state.changes
 end

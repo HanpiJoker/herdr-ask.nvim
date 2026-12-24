@@ -49,7 +49,8 @@
   `+a -r`、hunk 数；`<CR>`/`d` 浮窗 hunk 评审，`e` 打开文件，`r` 标记
   已评审，`?` 快捷键帮助，`q` 关闭）。hunk 评审浮窗一次显示一个 hunk，
   `a` 采纳 / `R` 回退（回退会写盘，缓冲区有未保存修改时拒绝），
-  `]c`/`[c` 切换，`D` 完整 diff，`q`/`<Esc>` 返回；帮助浮窗列出快捷键。
+  `]c`/`[c` 切换，`D` 完整 diff，`q`/`<Esc>` 返回；快捷键内嵌在浮窗
+  底部（`?` 显示/隐藏）。
   `:HerdrDiff` 打开完整原生并排评审，对照首次外部变更时捕获的**冻结**
   agent 前基线 —— 它跨你的保存与缓冲区关闭/重开保持，因此你在自己编辑
   之上叠加的 agent 增量始终可评审；`r`（标记已评审）或采纳最后一个
@@ -216,7 +217,7 @@ model 通过 `herdr agent start … -- <参数>` 在该 kind 每次启动/续接
 | 场景 | 操作 |
 |---|---|
 | 实时变更流 | `<leader>aw` / `:HerdrChanges` —— 状态图标（⚠/●/✓）、`+a -r`、hunk 数；`<CR>`/`d` hunk 评审浮窗，`e` 打开文件，`r` 标记已评审，`?` 快捷键帮助，`q` 关闭 |
-| hunk 评审浮窗 | 变更流 `<CR>`/`d` —— 一次一个 hunk（前/后 + 上下文）；`]c`/`[c` 切换，`a` 采纳（推进基线），`R` 回退（写盘，未保存缓冲区拒绝），`D` 完整 diff，`q`/`<Esc>` 返回，`?` 帮助 |
+| hunk 评审浮窗 | 变更流 `<CR>`/`d` —— 一次一个 hunk（前/后 + 上下文）；`]c`/`[c` 切换，`a` 采纳（推进基线），`R` 回退（写盘，未保存缓冲区拒绝），`D` 完整 diff，`q`/`<Esc>` 返回，`?` 显示/隐藏内嵌快捷键 |
 | 单文件 diff 评审 | `:HerdrDiff [file]` —— 首次外部变更时捕获的冻结 agent 前基线 vs 当前文件，原生并排；`]c`/`[c` 跳 hunk，`a`/`R` 采纳/回退光标处 hunk，`?` 帮助，`q`/`<Esc>` 关闭（你自己的 `q`/`<Esc>` 映射会被还原） |
 | 高亮 / 通知 | 每次外部变更自动触发（`+a -r`，DiffAdd/Change/Delete 持续 10 秒） |
 | 未保存缓冲区 | 绝不覆盖 —— agent 改动三方自动合并进你的缓冲区（`git merge-file`，保留你的修改，重叠处冲突标记，绝不写盘）；无合并基准 → ⚠ 冲突警告，你的版本保留为基线 |
@@ -262,7 +263,7 @@ model 通过 `herdr agent start … -- <参数>` 在该 kind 每次启动/续接
 | kind 与 model | `lua/herdr-ask/agents.lua` —— 从 `herdr agent start --help` 实时解析受支持的 kind（缓存、静态兜底）、按规范可执行名过滤本地已安装、各 kind model 参数（`$MODEL`、覆盖）、持久化 model 存储（`models.json`）与默认 kind 存储（`kind.json`）；set_kind/重启流程在 `init.lua`（`set_kind()`、`change_model()`） |
 | 健康检查 | `lua/herdr-ask/health.lua` —— 环境/CLI/版本/配置探测，有界同步 CLI 调用 |
 | 实时监视 | `lua/herdr-ask/watch.lua` —— 每目录 `fs_event` + stat 指纹 + 常驻防抖定时器，`fs_poll` 兜底占独立定时器槽；缓冲区挂载时播种基线；竞态安全重载（`checktime` 前后 stat）；单次 `vim.diff` 直方图供高亮与计数；每缓冲区高亮定时器；未保存冲突三方自动合并（`git merge-file`）+ 仅警告兜底；冻结的逐路径往返基线（跨保存保留）、`mark_reviewed`；实时流（图标/hunk 数，宽 36）；浮窗 hunk 评审 + 逐 hunk 采纳/回退；帮助浮窗；带临时/还原 `q`/`<Esc>` 映射的 diff 评审；`stop()` 完整拆除 |
-| 测试 | `tests/run.lua`（单测 + 真实按键 x 映射 + 路由/批注/续接接线回归）、`tests/diagnostics.lua`、`tests/skills.lua`、`tests/comments.lua`、`tests/sessions.lua`、`tests/watch.lua`（153 项集成检查）、`tests/e2e.lua`（真实 agent 路径） |
+| 测试 | `tests/run.lua`（单测 + 真实按键 x 映射 + 路由/批注/续接接线回归）、`tests/diagnostics.lua`、`tests/skills.lua`、`tests/comments.lua`、`tests/sessions.lua`、`tests/watch.lua`（175 项集成检查）、`tests/e2e.lua`（真实 agent 路径） |
 
 ## 评审报告
 
@@ -298,7 +299,7 @@ model 通过 `herdr agent start … -- <参数>` 在该 kind 每次启动/续接
     不安全（只查 root 能成功而合并命令 exit 128）；保持分开。
   - 多行引用格式 `file:10:3-12:5` —— 被 herdr-nvim 的引用语义否决：
     多行选区丢弃列号（`file:10-12`）。
-- **验证证据**：单测全过（438 项，含 x 模式红/绿回归），监视集成 153/153
+- **验证证据**：单测全过（460 项，含 x 模式红/绿回归），监视集成 175/175
   （重载/重命名/三方合并/hunk 采纳回退/变更流），实机 e2e 对真实 herdr
   agent 12/12 全过（委派、显式目标、选择器、字符列号、诊断、外项目仓库、
   斜杠命令、批注暂存/自动拉起、会话续接、set_kind、model 配置）；从

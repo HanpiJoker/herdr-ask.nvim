@@ -421,30 +421,82 @@ watch.review_float(tbuf)
 local fwin = find_float("herdr review")
 check("review_float opens editor-relative float", fwin ~= nil and vim.api.nvim_win_get_config(fwin).relative == "editor")
 if fwin then
-	local flines = table.concat(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(fwin), 0, -1, false), "\n")
+	local function flines_of()
+		return vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(fwin), 0, -1, false)
+	end
+	local flines = table.concat(flines_of(), "\n")
 	check("float shows hunk 1/2", flines:find("hunk 1/2", 1, true) ~= nil, flines)
 	check(
 		"float has before/after sections",
 		flines:find("before", 1, true) ~= nil and flines:find("after", 1, true) ~= nil,
 		flines
 	)
-	check("help auto-opened with float (2 editor floats)", find_float(" keys ") ~= nil and #editor_floats() == 2, #editor_floats())
+	check(
+		"float embeds keys footer (separator + compact keys)",
+		flines:find("── keys ──", 1, true) ~= nil
+			and flines:find("]c/[c  next/prev hunk", 1, true) ~= nil
+			and flines:find("a  apply hunk", 1, true) ~= nil
+			and flines:find("?  hide keys", 1, true) ~= nil,
+		flines
+	)
+	check("float uses no separate help window", find_float(" keys ") == nil and #editor_floats() == 1, #editor_floats())
+	local lines_visible = #flines_of()
+	local h_visible = vim.api.nvim_win_get_height(fwin)
+	local max_h = math.max(3, math.min(30, vim.o.lines - 6))
 	press("?")
-	check("? closes help float", find_float(" keys ") == nil and #editor_floats() == 1, #editor_floats())
+	local hidden = flines_of()
+	local hidden_text = table.concat(hidden, "\n")
+	check(
+		"? hides embedded keys footer",
+		#hidden < lines_visible
+			and hidden_text:find("── keys ──", 1, true) == nil
+			and hidden_text:find("?  hide keys", 1, true) == nil
+			and hidden_text:find("? keys", 1, true) ~= nil,
+		hidden_text
+	)
+	check(
+		"? in float never creates a help window",
+		find_float(" keys ") == nil and #editor_floats() == 1,
+		#editor_floats()
+	)
+	check(
+		"float height tracks content (footer included) up to the cap",
+		h_visible == math.min(max_h, lines_visible)
+			and vim.api.nvim_win_get_height(fwin) == math.min(max_h, #hidden),
+		string.format(
+			"visible %d/%d hidden %d/%d cap %d",
+			h_visible,
+			lines_visible,
+			vim.api.nvim_win_get_height(fwin),
+			#hidden,
+			max_h
+		)
+	)
 	press("?")
-	check("? reopens help float", find_float(" keys ") ~= nil and #editor_floats() == 2, #editor_floats())
-	press("?")
-	check("? closes help float again", find_float(" keys ") == nil and #editor_floats() == 1, #editor_floats())
+	local shown = flines_of()
+	local shown_text = table.concat(shown, "\n")
+	check(
+		"? restores embedded keys footer",
+		#shown == lines_visible
+			and shown_text:find("── keys ──", 1, true) ~= nil
+			and shown_text:find("?  hide keys", 1, true) ~= nil,
+		shown_text
+	)
+	check(
+		"no help window after restoring footer",
+		find_float(" keys ") == nil and #editor_floats() == 1,
+		#editor_floats()
+	)
 	press("]c")
-	local flines2 = table.concat(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(fwin), 0, -1, false), "\n")
+	local flines2 = table.concat(flines_of(), "\n")
 	check("]c advances float to hunk 2/2", flines2:find("hunk 2/2", 1, true) ~= nil, flines2)
 	press("a")
-	local flines3 = table.concat(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(fwin), 0, -1, false), "\n")
+	local flines3 = table.concat(flines_of(), "\n")
 	check("a in float applies hunk and re-renders hunk 1/1", flines3:find("hunk 1/1", 1, true) ~= nil, flines3)
 	check("float apply leaves snapshot with 1 hunk", watch.snapshot(tbuf) ~= nil and #watch.hunks(tf) == 1)
 	press("q")
 	check("q closes review float", not vim.api.nvim_win_is_valid(fwin))
-	check("q closes help and clears float state", #editor_floats() == 0, #editor_floats())
+	check("q clears float state (no floats left)", #editor_floats() == 0, #editor_floats())
 end
 
 -- revert: refuse modified buffer, then succeed and write through BufWritePost
@@ -546,9 +598,16 @@ if feed_win and feed_buf then
 	if entry_row then
 		vim.api.nvim_set_current_win(feed_win)
 		vim.api.nvim_win_set_cursor(feed_win, { entry_row, 0 })
+		press("?")
+		check("feed ? opens help float before review", find_float(" keys ") ~= nil)
 		press("<CR>")
 		local f2 = find_float("herdr review")
 		check("<CR> in feed opens review float", f2 ~= nil)
+		check(
+			"opening float closes leftover feed help float (no overlap)",
+			find_float(" keys ") == nil and #editor_floats() == 1,
+			#editor_floats()
+		)
 		if f2 then
 			local t2 = table.concat(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(f2), 0, -1, false), "\n")
 			check("feed-opened float shows hunk 1/1", t2:find("hunk 1/1", 1, true) ~= nil, t2)
@@ -656,7 +715,11 @@ end, 50)
 check("stop fixture write reloaded", ok_stopw)
 watch.review_float(tbuf)
 local sf = find_float("herdr review")
-check("float open before stop", sf ~= nil and find_float(" keys ") ~= nil)
+check(
+	"float open before stop (no help float)",
+	sf ~= nil and find_float(" keys ") == nil and #editor_floats() == 1,
+	#editor_floats()
+)
 watch.stop()
 check(
 	"stop closes float review and help",
@@ -961,6 +1024,156 @@ run_merge_error_case(
 	"buffer has unsaved edits",
 	"merged with"
 )
+
+-- E444: a sidebar must never close the tabpage's last window, and opening a
+-- file from the feed must not hijack the feed window when it is the only one.
+local function nonfloat_in_tab(tp)
+	local n = 0
+	for _, w in ipairs(vim.api.nvim_tabpage_list_wins(tp)) do
+		if vim.api.nvim_win_get_config(w).relative == "" then
+			n = n + 1
+		end
+	end
+	return n
+end
+
+local function find_feed_in_tab(tp)
+	for _, w in ipairs(vim.api.nvim_tabpage_list_wins(tp)) do
+		local b = vim.api.nvim_win_get_buf(w)
+		if vim.bo[b].filetype == "herdrchanges" then
+			return w, b
+		end
+	end
+	return nil, nil
+end
+
+-- E1) toggle_feed close with the feed as the only non-float window
+fresh_watch()
+vim.cmd("tabnew")
+local e1_tab = vim.api.nvim_get_current_tabpage()
+watch.toggle_feed()
+local e1_feed_win, e1_feed_buf = find_feed_in_tab(e1_tab)
+vim.cmd("only") -- feed has focus after toggle_feed; leave it as the sole window
+check("e444: feed is the only non-float window", e1_feed_win ~= nil and nonfloat_in_tab(e1_tab) == 1, tostring(nonfloat_in_tab(e1_tab)))
+local st_e1 = watch._state()
+local ok_e1, err_e1 = pcall(watch.toggle_feed)
+check("e444: closing feed as last window does not error", ok_e1, err_e1)
+check("e444: last window stays valid", e1_feed_win ~= nil and vim.api.nvim_win_is_valid(e1_feed_win))
+local e1_after = e1_feed_win and vim.api.nvim_win_is_valid(e1_feed_win) and vim.api.nvim_win_get_buf(e1_feed_win)
+check(
+	"e444: last window left on an empty usable buffer",
+	e1_after ~= nil
+		and vim.api.nvim_buf_get_name(e1_after) == ""
+		and vim.bo[e1_after].buftype == ""
+		and vim.bo[e1_after].filetype ~= "herdrchanges",
+	e1_after and (vim.bo[e1_after].buftype .. "/" .. vim.bo[e1_after].filetype) or "no buf"
+)
+check("e444: feed state cleared after last-window close", st_e1.feed.win == nil and st_e1.feed.buf == nil)
+check("e444: old feed buffer wiped", e1_feed_buf ~= nil and not vim.api.nvim_buf_is_valid(e1_feed_buf))
+vim.cmd("tabclose")
+watch.stop()
+
+-- E2) open_entry from the feed as the only window (e and <CR> fallback)
+fresh_watch()
+local e2_main_tab = vim.api.nvim_get_current_tabpage()
+local e2_tmp = new_tmp("e444e", {})
+vim.fn.writefile({ "alpha", "beta", "gamma" }, e2_tmp)
+vim.cmd("edit! " .. vim.fn.fnameescape(e2_tmp))
+vim.wait(200, function()
+	return false
+end)
+local ch_e2 = #watch.changes()
+vim.fn.writefile({ "alpha", "BETA agent", "gamma" }, e2_tmp)
+local ok_e2 = vim.wait(5000, function()
+	return #watch.changes() > ch_e2
+end, 50)
+local e2_entry = watch.changes()[1]
+check(
+	"e444: fixture change recorded with first_line",
+	ok_e2 and e2_entry.path == e2_tmp and e2_entry.first_line ~= nil,
+	vim.inspect(e2_entry)
+)
+local e2_first = e2_entry.first_line or 2
+
+vim.cmd("tabnew")
+local e2_tab = vim.api.nvim_get_current_tabpage()
+watch.toggle_feed()
+local e2_feed_win, e2_feed_buf = find_feed_in_tab(e2_tab)
+vim.cmd("only")
+check("e444: e2 feed is the only non-float window", e2_feed_win ~= nil and nonfloat_in_tab(e2_tab) == 1)
+
+local function e2_entry_row()
+	local disp = vim.fn.fnamemodify(e2_tmp, ":~:.")
+	for i, l in ipairs(vim.api.nvim_buf_get_lines(e2_feed_buf, 0, -1, false)) do
+		if l:find(disp, 1, true) then
+			return i
+		end
+	end
+	return nil
+end
+
+local e2_row = e2_entry_row()
+check("e444: e2 feed lists the file entry", e2_row ~= nil)
+vim.api.nvim_set_current_win(e2_feed_win)
+vim.api.nvim_win_set_cursor(e2_feed_win, { e2_row or 1, 0 })
+press("e")
+local e2_win1 = vim.api.nvim_get_current_win()
+local e2_buf1 = vim.api.nvim_get_current_buf()
+check(
+	"e444: e from sole feed opens file in a new window",
+	e2_win1 ~= e2_feed_win
+		and nonfloat_in_tab(e2_tab) == 2
+		and vim.api.nvim_buf_get_name(e2_buf1) == e2_tmp,
+	tostring(nonfloat_in_tab(e2_tab)) .. " " .. vim.api.nvim_buf_get_name(e2_buf1)
+)
+check(
+	"e444: e keeps feed window on the feed buffer",
+	vim.api.nvim_win_is_valid(e2_feed_win) and vim.api.nvim_win_get_buf(e2_feed_win) == e2_feed_buf
+)
+check(
+	"e444: e jump lands on first changed line",
+	vim.api.nvim_win_get_cursor(e2_win1)[1] == e2_first,
+	tostring(vim.api.nvim_win_get_cursor(e2_win1)[1]) .. " vs " .. tostring(e2_first)
+)
+
+-- now test the <CR> no-snapshot fallback in the same sole-feed situation
+vim.api.nvim_win_close(e2_win1, true)
+check("e444: closing file window leaves feed only", nonfloat_in_tab(e2_tab) == 1 and vim.api.nvim_win_is_valid(e2_feed_win))
+check("e444: mark_reviewed clears snapshot for <CR> fallback", watch.mark_reviewed(e2_tmp) == true)
+e2_row = e2_entry_row()
+vim.api.nvim_set_current_win(e2_feed_win)
+vim.api.nvim_win_set_cursor(e2_feed_win, { e2_row or 1, 0 })
+press("<CR>")
+local e2_win2 = vim.api.nvim_get_current_win()
+local e2_buf2 = vim.api.nvim_get_current_buf()
+check(
+	"e444: <CR> fallback from sole feed opens file in a new window",
+	e2_win2 ~= e2_feed_win
+		and nonfloat_in_tab(e2_tab) == 2
+		and vim.api.nvim_buf_get_name(e2_buf2) == e2_tmp,
+	tostring(nonfloat_in_tab(e2_tab)) .. " " .. vim.api.nvim_buf_get_name(e2_buf2)
+)
+check(
+	"e444: <CR> fallback keeps feed window on the feed buffer",
+	vim.api.nvim_win_is_valid(e2_feed_win) and vim.api.nvim_win_get_buf(e2_feed_win) == e2_feed_buf
+)
+check(
+	"e444: <CR> fallback lands on first changed line",
+	vim.api.nvim_win_get_cursor(e2_win2)[1] == e2_first,
+	tostring(vim.api.nvim_win_get_cursor(e2_win2)[1]) .. " vs " .. tostring(e2_first)
+)
+
+-- cleanup: close feed normally (2 non-float windows), close the temp tab
+vim.api.nvim_set_current_win(e2_feed_win)
+watch.toggle_feed()
+vim.api.nvim_set_current_tabpage(e2_main_tab)
+for i, tp in ipairs(vim.api.nvim_list_tabpages()) do
+	if tp == e2_tab then
+		pcall(vim.cmd, i .. "tabclose")
+	end
+end
+watch.stop()
+os.remove(e2_tmp)
 
 print(failures == 0 and "WATCH ALL PASS" or (failures .. " FAILURES"))
 if failures > 0 then

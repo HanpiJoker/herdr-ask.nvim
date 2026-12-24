@@ -109,7 +109,9 @@ watch commands are registered by `watch.setup`.
   (writes disk; REFUSED on modified buffers), `D` full diff tab, `q`/`<Esc>`
   back. Tab review (`:HerdrDiff`): `a`/`R` on the hunk under the cursor,
   `?` help, `q`/`<Esc>` close (both maps saved/restored for macro safety).
-  A help float auto-opens with either review surface and closes with it.
+  The float review EMBEDS its keys as a footer (`?` shows/hides — a
+  separate help float would overlap the centered float); the feed and tab
+  review use an auto-opening help float (`?` toggles, closes with parent).
 - **Watch 3-way auto-merge** (`merge=true` default): external change on a
   MODIFIED buffer → `git merge-file -p` with BASE = `saved_content[path]`
   (last point where buffer==disk: attach, BufWritePost, clean reload, setup
