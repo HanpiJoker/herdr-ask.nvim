@@ -1,0 +1,87 @@
+*herdr-ask.txt*   Ask herdr agents about the code you are looking at
+
+INTRODUCTION                                                        *herdr-ask*
+
+herdr-ask.nvim bridges Neovim and the herdr TUI: select code (or stand on a
+line), optionally type a question, and the payload goes to a coding agent
+running in a real herdr pane — never inside a Neovim terminal, so herdr keeps
+full lifecycle visibility (idle/working/blocked/done).
+
+It combines two workflows:
+- target resolution from herdr-nvim: the lone agent in the workspace, else the
+  lone agent in the current tab, else a |vim.ui.select| picker;
+- delegation from herdr-context: when no agent fits (or |:HerdrAskNew|), split
+  an unfocused sibling pane in the file's git root, `herdr agent start` a
+  uniquely named agent there, then submit with `herdr agent prompt`.
+
+Payloads carry a `path:line[-line][:col-col]` reference shortened against the
+agent's cwd, the exact selected text in a fenced block, an unsaved-buffer note
+when relevant, and `repo: name @ branch`. With `confirm = true` (default) a
+float previews the exact payload: <CR>/y submit, e edit the message, q cancel.
+
+REQUIREMENTS                                            *herdr-ask-requirements*
+
+- Neovim >= 0.10 (getregionpos; 0.11+ recommended)
+- herdr TUI >= 0.7.5 with the `herdr` CLI in $PATH
+- Neovim running inside a herdr pane (HERDR_ENV=1); the plugin refuses to act
+  otherwise
+
+SETUP                                                       *herdr-ask-setup*
+
+lazy.nvim (gate on herdr so avante.nvim can own <leader>a outside herdr): >lua
+
+    local inside_herdr = vim.env.HERDR_ENV == "1"
+    {
+      dir = "~/WorkSpace/herdr-ask.nvim",
+      name = "herdr-ask.nvim",
+      cond = inside_herdr,
+      cmd = { "HerdrAsk", "HerdrAskNew" },
+      keys = {
+        { "<leader>aa", function() require("herdr-ask").ask() end, mode = "n" },
+        { "<leader>aa", function() require("herdr-ask").ask({ visual = true }) end, mode = "x" },
+        { "<leader>an", function() require("herdr-ask").ask({ new = true }) end, mode = "n" },
+        { "<leader>an", function() require("herdr-ask").ask({ new = true, visual = true }) end, mode = "x" },
+      },
+      opts = { kind = "opencode" },
+    }
+<
+COMMANDS                                                 *herdr-ask-commands*
+
+:HerdrAsk               Ask about the current line; with a range (:10,20HerdrAsk)
+                        about those lines. Resolves an existing agent, launches
+                        a new one when the workspace has none.
+:HerdrAskNew [kind]     Always launch a new agent (default kind from opts.kind).
+
+LUA API                                                     *herdr-ask-api*
+
+require("herdr-ask").setup(opts)
+require("herdr-ask").ask(opts)
+    opts.visual   capture the last visual selection (use from x-mode mappings)
+    opts.range    {l1, l2}
+    opts.new      force a new agent
+    opts.kind     kind for the new agent (opencode, codex, claude, …)
+    opts.target   explicit pane id, skips resolution
+
+CONFIG                                                   *herdr-ask-config*
+
+>lua
+    opts = {
+      kind = "opencode",     -- default kind for new agents
+      direction = "right",   -- split direction (right|down)
+      ratio = nil,           -- split ratio, nil = herdr default
+      cwd = "git_root",      -- git_root | file_dir | cwd
+      confirm = true,        -- payload preview before submit
+      wait_timeout = 60000,  -- idle wait after agent_not_ready
+    }
+<
+NOTES                                                     *herdr-ask-notes*
+
+- Selection semantics follow herdr-nvim: charwise spans keep exact byte columns
+  (`path:12:5-9`), linewise/blockwise and whole-line selections send whole
+  lines (`path:12-14`).
+- A `blocked` target is refused: inspect its dialog first. A `working` target
+  is allowed with a warning; the prompt queues after the current turn.
+- New-agent panes are created unfocused; your cursor stays in Neovim.
+- Tests: `nvim -l tests/run.lua` from the plugin root.
+
+ vim:tw=78:ts=8:ft=help:norl:

@@ -1,0 +1,172 @@
+-- Editor context: selection capture (herdr-nvim semantics: charwise spans keep
+-- exact byte columns, linewise/blockwise collapse to whole lines), file:line
+-- references shortened against the agent's cwd, payload assembly with git
+-- context.
+local M = {}
+
+local unpack = table.unpack or unpack
+
+local function line_text(lnum)
+	return vim.api.nvim_buf_get_lines(0, lnum - 1, lnum, false)[1] or ""
+end
+
+-- getregionpos gives 1-indexed byte columns, 0 for a position past line end.
+-- Convert to 0-indexed bytes.
+local function regionpos_byte(line, col)
+	return col == 0 and #line_text(line) or col - 1
+end
+
+-- 0-indexed exclusive byte column just past the character at 0-indexed `col`
+-- (keeps a multibyte last character whole).
+local function end_exclusive(line, col)
+	local text = line_text(line)
+	return math.min(col + #vim.fn.strpart(text, col, 1, true), #text)
+end
+
+-- Last visual selection as { l1, l2, cols? = {c1, c2}, mode, exclusive? }.
+-- cols are 0-indexed bytes, end exclusive; present only for charwise spans
+-- that do not collapse to a whole single line. `mode` overrides visualmode()
+-- (tests).
+function M.visual_span(mode)
+	mode = mode or vim.fn.visualmode()
+	local opts = { type = mode }
+	if mode == "v" and vim.o.selection == "exclusive" then
+		local cursor = vim.api.nvim_win_get_cursor(0)
+		local m = vim.api.nvim_buf_get_mark(0, "<")
+		-- Backwards exclusive selections keep the start character.
+		opts.exclusive = not (cursor[1] == m[1] and cursor[2] == m[2])
+	end
+	local ok, pos = pcall(vim.fn.getregionpos, vim.fn.getpos("'<"), vim.fn.getpos("'>"), opts)
+	if not ok or #pos == 0 then
+		return nil
+	end
+	local first, last = pos[1], pos[#pos]
+	local span = { l1 = first[1][2], l2 = last[2][2], mode = mode, exclusive = opts.exclusive }
+	if mode == "v" then
+		local c1 = regionpos_byte(span.l1, first[1][3])
+		local c2 = end_exclusive(span.l2, regionpos_byte(span.l2, last[2][3]))
+		local whole = span.l1 == span.l2
+			and (c2 <= c1 or (c1 == 0 and c2 >= #line_text(span.l1)))
+		if not whole then
+			span.cols = { c1, c2 }
+		end
+	end
+	return span
+end
+
+-- Capture context from the current buffer.
+-- opts.range = {l1, l2} (command range) | opts.visual = true (last visual) |
+-- nothing (current line).
+-- Returns { path, ft, modified, l1, l2, cols?, text } or nil, err.
+function M.capture(opts)
+	opts = opts or {}
+	local buf = vim.api.nvim_get_current_buf()
+	local path = vim.api.nvim_buf_get_name(buf)
+	local l1, l2, cols, text
+	if opts.range then
+		l1, l2 = opts.range[1], opts.range[2]
+		text = vim.api.nvim_buf_get_lines(buf, l1 - 1, l2, false)
+	elseif opts.visual then
+		local span = M.visual_span()
+		if not span then
+			return nil, "no visual selection"
+		end
+		l1, l2, cols = span.l1, span.l2, span.cols
+		if cols then
+			text = vim.fn.getregion(vim.fn.getpos("'<"), vim.fn.getpos("'>"), {
+				type = "v",
+				exclusive = span.exclusive,
+			})
+		else
+			text = vim.api.nvim_buf_get_lines(buf, l1 - 1, l2, false)
+		end
+	else
+		l1 = vim.fn.line(".")
+		l2 = l1
+		text = vim.api.nvim_buf_get_lines(buf, l1 - 1, l1, false)
+	end
+	return {
+		path = path,
+		ft = vim.bo[buf].filetype,
+		modified = vim.bo[buf].modified,
+		l1 = l1,
+		l2 = l2,
+		cols = cols,
+		text = text,
+	}
+end
+
+-- Path relative to base when it stays inside base, else absolute.
+function M.shorten(path, base)
+	if not base or base == "" then
+		return path
+	end
+	local ok, rel = pcall(vim.fs.relpath, base, path)
+	if ok and rel and rel ~= "" and not rel:match("^%.%.") then
+		return rel
+	end
+	return path
+end
+
+-- Git root/branch for a file (sync; local and fast). nil outside a repo.
+function M.git_info(path)
+	local dir = vim.fs.dirname(path)
+	local function git(args)
+		local ok, r = pcall(function()
+			return vim.system({ "git", "-C", dir, unpack(args) }, { text = true }):wait(2000)
+		end)
+		if ok and r.code == 0 then
+			return vim.trim(r.stdout)
+		end
+		return nil
+	end
+	local root = git({ "rev-parse", "--show-toplevel" })
+	if not root then
+		return nil
+	end
+	return {
+		root = root,
+		root_name = vim.fs.basename(root),
+		branch = git({ "rev-parse", "--abbrev-ref", "HEAD" }) or "?",
+	}
+end
+
+-- Working directory for a new agent pane.
+function M.launch_cwd(path, policy)
+	if policy == "file_dir" then
+		return vim.fs.dirname(path)
+	end
+	if policy == "cwd" then
+		return vim.uv.cwd()
+	end
+	local info = M.git_info(path)
+	return info and info.root or vim.fs.dirname(path)
+end
+
+-- Assemble the prompt payload. Returns payload, loc (the reference string).
+function M.payload(ctx, message, agent_cwd, git)
+	local ref = M.shorten(ctx.path, agent_cwd)
+	local loc
+	if ctx.cols then
+		loc = string.format("%s:%d:%d-%d", ref, ctx.l1, ctx.cols[1] + 1, ctx.cols[2])
+	elseif ctx.l1 == ctx.l2 then
+		loc = string.format("%s:%d", ref, ctx.l1)
+	else
+		loc = string.format("%s:%d-%d", ref, ctx.l1, ctx.l2)
+	end
+	local parts = {}
+	if message and vim.trim(message) ~= "" then
+		parts[#parts + 1] = vim.trim(message)
+	end
+	parts[#parts + 1] = loc
+	parts[#parts + 1] = "```" .. (ctx.ft or "") .. "\n" .. table.concat(ctx.text, "\n") .. "\n```"
+	if ctx.modified then
+		parts[#parts + 1] = "note: buffer has unsaved changes; the snippet above is from the editor"
+	end
+	if git then
+		parts[#parts + 1] = string.format("repo: %s @ %s", git.root_name, git.branch)
+	end
+	return table.concat(parts, "\n\n"), loc
+end
+
+return M
