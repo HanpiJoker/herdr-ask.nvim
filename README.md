@@ -53,7 +53,9 @@ same muscle memory works in both worlds.
 ## Tests
 
 ```sh
-nvim -l tests/run.lua
+nvim -l tests/run.lua    # headless unit tests (pure logic)
+# live end-to-end inside a herdr pane (creates a real agent pane; close it after):
+nvim --headless -l tests/e2e.lua
 ```
 
 MIT.

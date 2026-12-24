@@ -15,7 +15,7 @@ local defaults = {
 	direction = "right", -- split direction for new agent panes
 	ratio = nil, -- split ratio (nil = herdr default)
 	cwd = "git_root", -- git_root | file_dir | cwd
-	confirm = true -- preview the payload before submitting
+	confirm = true, -- preview the payload before submitting
 	wait_timeout = 60000, -- wait for idle after agent_not_ready
 }
 
