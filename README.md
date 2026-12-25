@@ -256,7 +256,7 @@ reviewed (`r`) or when the last hunk is applied.
 
 | option | default | meaning |
 |---|---|---|
-| `kind` | `"claude"` | default kind for new agents (`:HerdrAgent` choice persists in `kind.json` and wins) |
+| `kind` | `"opencode"` | default kind for new agents (`:HerdrAgent` choice persists in `kind.json` and wins) |
 | `direction` | `"auto"` | split direction: `auto` \| `right` \| `down` \| `ask` (per-launch override: `ask({ direction = … })`, `:HerdrAskNew [kind] direction=down`) |
 | `auto_split` | see below | `auto` heuristic: `{ min_cols = 60, min_rows = 12, aspect = 2.0, fallback = "right" }` |
 | `ratio` | `nil` | split ratio (herdr default) |

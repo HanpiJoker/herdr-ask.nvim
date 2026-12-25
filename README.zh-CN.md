@@ -236,7 +236,7 @@ model 通过 `herdr agent start … -- <参数>` 在该 kind 每次启动/续接
 
 | 选项 | 默认值 | 含义 |
 |---|---|---|
-| `kind` | `"claude"` | 新 agent 的默认 kind（`:HerdrAgent` 的选择持久化到 `kind.json` 并优先生效） |
+| `kind` | `"opencode"` | 新 agent 的默认 kind（`:HerdrAgent` 的选择持久化到 `kind.json` 并优先生效） |
 | `direction` | `"auto"` | 分屏方向：`auto` \| `right` \| `down` \| `ask`（逐次覆盖：`ask({ direction = … })`、`:HerdrAskNew [kind] direction=down`） |
 | `auto_split` | 见下 | `auto` 启发式参数：`{ min_cols = 60, min_rows = 12, aspect = 2.0, fallback = "right" }` |
 | `ratio` | `nil` | 分屏比例（herdr 默认） |

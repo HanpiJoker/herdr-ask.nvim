@@ -17,7 +17,7 @@ local agents = require("herdr-ask.agents")
 local M = {}
 
 local defaults = {
-	kind = "claude", -- default kind for new agents (:HerdrAgent persists an override; [kind] args win)
+	kind = "opencode", -- default kind for new agents (:HerdrAgent persists an override; [kind] args win)
 	direction = "auto", -- split direction for new agent panes: auto | right | down | ask
 	-- auto heuristic (direction="auto"): one `pane layout` snapshot, then
 	-- neighbor occupation first, size thresholds, then width/height aspect.

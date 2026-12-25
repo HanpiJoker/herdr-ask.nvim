@@ -580,7 +580,7 @@ require("herdr-ask.watch").saved_content(buf)    *herdr-ask.saved_content()*
 Passed to setup() / lazy `opts`. Defaults: >lua
 
     opts = {
-      kind = "claude",       -- default kind for new agents (kind.json wins)
+      kind = "opencode",     -- default kind for new agents (kind.json wins)
       direction = "auto",    -- split direction (auto|right|down|ask)
       auto_split = {         -- "auto" heuristic (direction = "auto")
         min_cols = 60,       --   each resulting column keeps >= this many cols

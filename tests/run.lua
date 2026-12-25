@@ -833,7 +833,7 @@ do
 	ask.send_all({ submit = true })
 	check(
 		"auto-launch: submit launches + prompts a new agent",
-		#started == 1 and started[1].kind == "claude" and started[1].extra == nil
+		#started == 1 and started[1].kind == "opencode" and started[1].extra == nil
 			and #sends == 1 and sends[1].how == "submit" and sends[1].text:find("Code review comments", 1, true) ~= nil
 			and comments.count() == 0,
 		vim.inspect({ started = started, sends = sends })
