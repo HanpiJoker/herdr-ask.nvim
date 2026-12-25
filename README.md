@@ -173,7 +173,17 @@ The question input completes the target agent's own slash commands and skills
 (read from its command/skill files — nothing is templated by the plugin):
 opencode `/name` commands and `@skill-id` skills, claude `/name` (nested
 `team:review`) and `/skill-id`, codex `~/.codex/prompts`, gemini `.toml`
-commands. Completion triggers on a leading `/` or `@`.
+commands. Completion triggers on a leading `/` or `@`. The input box wraps
+long questions at word boundaries and grows vertically (up to 12 lines)
+instead of scrolling horizontally; `<CR>` submits, `<Esc>` cancels.
+
+With `direction = "auto"` (default) the split direction is picked from one
+`herdr pane layout` snapshot: an existing right neighbor makes the new pane
+split `down` (nvim is never squeezed into a sliver), a bottom neighbor only
+splits `right`, otherwise size thresholds (`min_cols`/`min_rows` per resulting
+half, honoring `ratio`) and the width/height `aspect` decide; zoomed tabs or a
+failed query use `fallback`. The resolved direction is shown in the preview
+title. `direction = "ask"` picks interactively each launch.
 
 ### Annotating (code review)
 
@@ -246,8 +256,9 @@ reviewed (`r`) or when the last hunk is applied.
 
 | option | default | meaning |
 |---|---|---|
-| `kind` | `"opencode"` | default kind for new agents (`:HerdrAgent` choice persists in `kind.json` and wins) |
-| `direction` | `"right"` | split direction |
+| `kind` | `"claude"` | default kind for new agents (`:HerdrAgent` choice persists in `kind.json` and wins) |
+| `direction` | `"auto"` | split direction: `auto` \| `right` \| `down` \| `ask` (per-launch override: `ask({ direction = … })`, `:HerdrAskNew [kind] direction=down`) |
+| `auto_split` | see below | `auto` heuristic: `{ min_cols = 60, min_rows = 12, aspect = 2.0, fallback = "right" }` |
 | `ratio` | `nil` | split ratio (herdr default) |
 | `cwd` | `"git_root"` | `git_root` \| `file_dir` \| `cwd` |
 | `confirm` | `true` | payload preview before submit |
@@ -281,7 +292,7 @@ Feature → code (pure Lua, ~3,000 lines + tests):
 | kinds & models | `lua/herdr-ask/agents.lua` — supported kinds parsed live from `herdr agent start --help` (cached, static fallback), installed filter via canonical executables, per-kind model argv (`$MODEL`, overrides), persisted default-kind store (`kind.json`) alongside the model store (`models.json`); set_kind/restart flows in `init.lua` (`set_kind()`, `change_model()`) |
 | checkhealth | `lua/herdr-ask/health.lua` — environment/CLI/version/config probes, bounded sync CLI calls |
 | live watch | `lua/herdr-ask/watch.lua` — per-directory `fs_event` + stat fingerprint + persistent debounce timer, `fs_poll` fallback in a separate timer slot; baseline seeded on buffer attach; race-safe reload (stat before/after `checktime`); single histogram `vim.diff` for highlights + counts; per-buffer highlight timers; 3-way auto-merge (`git merge-file`) on unsaved-buffer conflicts with warn-only fallback; frozen per-path round baseline (survives saves), `mark_reviewed`; live feed (icons/hunk counts, width 36); floating hunk review with per-hunk apply/revert; help float; diff review with temporary/restored `q`/`<Esc>` mappings; full teardown on `stop()` |
-| tests | `tests/run.lua` (unit + real-key x-mapping + routing/annotation/resume wiring regressions), `tests/diagnostics.lua`, `tests/skills.lua`, `tests/comments.lua`, `tests/sessions.lua`, `tests/watch.lua` (175 integration checks), `tests/e2e.lua` (live agent paths) |
+| tests | `tests/run.lua` (unit + real-key x-mapping + routing/annotation/resume wiring regressions), `tests/ui.lua` (wrapping input float), `tests/split.lua` (auto split-direction heuristic + wiring), `tests/diagnostics.lua`, `tests/skills.lua`, `tests/comments.lua`, `tests/sessions.lua`, `tests/watch.lua` (175 integration checks), `tests/e2e.lua` (live agent paths) |
 
 ## Review report
 

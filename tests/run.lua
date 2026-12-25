@@ -196,13 +196,14 @@ end
 -- Visual mode before capturing. Real key sequence via an x-mode mapping.
 do
 	local ask = require("herdr-ask")
+	local uim = require("herdr-ask.ui")
 	local captured = {}
-	local saved = { route = ask._route, input = vim.ui.input, env = vim.env.HERDR_ENV }
+	local saved = { route = ask._route, input = uim.input, env = vim.env.HERDR_ENV }
 	vim.env.HERDR_ENV = "1"
 	ask._route = function(_, c)
 		captured[#captured + 1] = c
 	end
-	vim.ui.input = function(_, cb)
+	uim.input = function(_, cb)
 		cb("q")
 	end
 	local vbuf = vim.api.nvim_create_buf(true, true)
@@ -239,7 +240,7 @@ do
 		vim.inspect(captured[3])
 	)
 	check("x-mapping: leaves normal mode", vim.fn.mode() == "n", vim.fn.mode())
-	ask._route, vim.ui.input, vim.env.HERDR_ENV = saved.route, saved.input, saved.env
+	ask._route, uim.input, vim.env.HERDR_ENV = saved.route, saved.input, saved.env
 	vim.api.nvim_buf_delete(vbuf, { force = true })
 end
 
@@ -418,8 +419,8 @@ do
 	check("ref: other-tab only -> nothing sent", #sent == 0)
 	-- ask input carries completion + question default
 	local input_opts
-	local saved_input = vim.ui.input
-	vim.ui.input = function(o, cb)
+	local saved_input = uim.input
+	uim.input = function(o, cb)
 		input_opts = o
 		cb(nil)
 	end
@@ -430,7 +431,7 @@ do
 		"ask: completion + question default wired",
 		input_opts and type(input_opts.completion) == "function" and input_opts.default == "/review this"
 	)
-	ask._route, vim.ui.input = saved_route, saved_input
+	ask._route, uim.input = saved_route, saved_input
 	herdr.agents, herdr.send_text, herdr.prompt = saved.agents, saved.send_text, saved.prompt
 	uim.preview, vim.ui.select = saved.preview, saved.select
 	vim.env.HERDR_ENV, vim.env.HERDR_TAB_ID = saved.env, saved.tab
@@ -445,6 +446,7 @@ do
 	local sessions = require("herdr-ask.sessions")
 	local saved = {
 		split = herdr.split,
+		layout = herdr.layout,
 		agents = herdr.agents,
 		start = herdr.start,
 		prompt = herdr.prompt,
@@ -454,6 +456,9 @@ do
 	local started, recorded
 	herdr.split = function(_, cb)
 		cb("p9")
+	end
+	herdr.layout = function(cb)
+		cb(nil) -- auto direction falls back to "right" (no CLI in unit tests)
 	end
 	herdr.agents = function(cb)
 		cb({})
@@ -481,7 +486,7 @@ do
 		return started[1], recorded
 	end
 	-- normal ask: resume argv reaches agent start; record key matches git root
-	local s1, r1 = launch({})
+	local s1, r1 = launch({ kind = "opencode" })
 	local git = context.git_info(root .. "/README.md")
 	check(
 		"resume: launch passes --session argv",
@@ -505,6 +510,7 @@ do
 	local s4 = launch({ kind = "gemini" })
 	check("resume: unsupported kind stays fresh", s4 and s4.kind == "gemini" and s4.extra == nil, vim.inspect(s4))
 	herdr.split, herdr.agents, herdr.start, herdr.prompt = saved.split, saved.agents, saved.start, saved.prompt
+	herdr.layout = saved.layout
 	sessions.lookup, sessions.record = saved.lookup, saved.record
 	ask.setup({ watch = { enabled = false } })
 end
@@ -519,6 +525,7 @@ do
 	local sessions = require("herdr-ask.sessions")
 	local saved = {
 		split = herdr.split,
+		layout = herdr.layout,
 		agents = herdr.agents,
 		start = herdr.start,
 		prompt = herdr.prompt,
@@ -538,6 +545,9 @@ do
 	local started, closed, recorded, notices, picks
 	herdr.split = function(_, cb)
 		cb("p9")
+	end
+	herdr.layout = function(cb)
+		cb(nil) -- auto direction falls back to "right" (no CLI in unit tests)
 	end
 	herdr.start = function(_, kind, _, cb, extra)
 		started[#started + 1] = { kind = kind, extra = extra }
@@ -728,6 +738,7 @@ do
 	agents.set_model("codex", nil) -- clean the isolated store
 	agents.set_default_kind(nil)
 	herdr.split, herdr.agents, herdr.start = saved.split, saved.agents, saved.start
+	herdr.layout = saved.layout
 	herdr.prompt = saved.prompt
 	herdr.agent_get, herdr.pane_close = saved.agent_get, saved.pane_close
 	agents.installed_kinds = saved.installed
@@ -749,6 +760,7 @@ do
 	local uim = require("herdr-ask.ui")
 	local saved = {
 		split = herdr.split,
+		layout = herdr.layout,
 		agents = herdr.agents,
 		start = herdr.start,
 		prompt = herdr.prompt,
@@ -766,6 +778,9 @@ do
 	local started, sends, recorded, notices, picks
 	herdr.split = function(_, cb)
 		cb("p9")
+	end
+	herdr.layout = function(cb)
+		cb(nil) -- auto direction falls back to "right" (no CLI in unit tests)
 	end
 	herdr.start = function(name, kind, pane, cb, extra)
 		started[#started + 1] = { name = name, kind = kind, pane = pane, extra = extra }
@@ -818,7 +833,7 @@ do
 	ask.send_all({ submit = true })
 	check(
 		"auto-launch: submit launches + prompts a new agent",
-		#started == 1 and started[1].kind == "opencode" and started[1].extra == nil
+		#started == 1 and started[1].kind == "claude" and started[1].extra == nil
 			and #sends == 1 and sends[1].how == "submit" and sends[1].text:find("Code review comments", 1, true) ~= nil
 			and comments.count() == 0,
 		vim.inspect({ started = started, sends = sends })
@@ -861,6 +876,7 @@ do
 	comments.clear()
 	vim.api.nvim_buf_delete(buf, { force = true })
 	herdr.split, herdr.agents, herdr.start = saved.split, saved.agents, saved.start
+	herdr.layout = saved.layout
 	herdr.prompt, herdr.send_text = saved.prompt, saved.send_text
 	herdr.agent_get, herdr.pane_close = saved.agent_get, saved.pane_close
 	sessions.record = saved.record

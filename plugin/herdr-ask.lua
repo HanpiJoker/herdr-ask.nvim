@@ -38,15 +38,30 @@ end, {
 -- watch.stop): they only work while the watch is enabled.
 
 vim.api.nvim_create_user_command("HerdrAskNew", function(o)
+	-- args: [kind] [direction=auto|right|down|ask] — direction overrides the
+	-- setup default for this launch only (auto heuristic included).
+	local kind, direction
+	for _, w in ipairs(vim.split(o.args, "%s+")) do
+		local d = w:match("^direction=(%a+)$")
+		if d then
+			direction = d
+		elseif w ~= "" then
+			kind = w
+		end
+	end
 	require("herdr-ask").ask({
 		new = true,
-		kind = o.args ~= "" and o.args or nil,
+		kind = kind,
+		direction = direction,
 		range = o.range > 0 and { o.line1, o.line2 } or nil,
 	})
 end, {
 	nargs = "?",
 	range = true,
-	complete = function()
+	complete = function(arglead)
+		if vim.startswith(arglead, "direction=") then
+			return { "direction=auto", "direction=right", "direction=down", "direction=ask" }
+		end
 		local agents = require("herdr-ask.agents")
 		return vim.tbl_filter(function(k)
 			return vim.fn.executable(agents.executable(k)) == 1

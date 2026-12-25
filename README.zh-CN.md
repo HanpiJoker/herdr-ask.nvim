@@ -162,7 +162,15 @@ tag；否则运行一次 `:helptags ALL`）。可直接跳转 `:help :HerdrAsk`�
 提问输入框补全目标 agent 自己的 slash 命令与 skill（读取其命令/skill
 文件 —— 插件不做任何模板）：opencode `/name` 命令与 `@skill-id` skill、
 claude `/name`（嵌套 `team:review`）与 `/skill-id`、codex
-`~/.codex/prompts`、gemini `.toml` 命令。以 `/` 或 `@` 开头触发补全。
+`~/.codex/prompts`、gemini `.toml` 命令。以 `/` 或 `@` 开头触发补全。输入框
+对长问题按词边界换行、纵向增高（最多 12 行），不再横向滚动；`<CR>` 提交、
+`<Esc>` 取消。
+
+`direction = "auto"`（默认）用一次 `herdr pane layout` 快照选方向：已有右
+邻居则向下拆（不会把 nvim 挤成窄条），只有下邻居则向右拆，否则按拆分后每半
+的尺寸阈值（`min_cols`/`min_rows`，计入 `ratio`）与宽高比 `aspect` 决定；
+zoom 状态或查询失败走 `fallback`。解析出的方向会显示在预览标题里。
+`direction = "ask"` 则每次启动交互选择。
 
 ### 批注（代码评审）
 
@@ -228,8 +236,9 @@ model 通过 `herdr agent start … -- <参数>` 在该 kind 每次启动/续接
 
 | 选项 | 默认值 | 含义 |
 |---|---|---|
-| `kind` | `"opencode"` | 新 agent 的默认 kind（`:HerdrAgent` 的选择持久化到 `kind.json` 并优先生效） |
-| `direction` | `"right"` | 分屏方向 |
+| `kind` | `"claude"` | 新 agent 的默认 kind（`:HerdrAgent` 的选择持久化到 `kind.json` 并优先生效） |
+| `direction` | `"auto"` | 分屏方向：`auto` \| `right` \| `down` \| `ask`（逐次覆盖：`ask({ direction = … })`、`:HerdrAskNew [kind] direction=down`） |
+| `auto_split` | 见下 | `auto` 启发式参数：`{ min_cols = 60, min_rows = 12, aspect = 2.0, fallback = "right" }` |
 | `ratio` | `nil` | 分屏比例（herdr 默认） |
 | `cwd` | `"git_root"` | `git_root` \| `file_dir` \| `cwd` |
 | `confirm` | `true` | 提交前预览载荷 |

@@ -1,6 +1,6 @@
 -- Live end-to-end inside a herdr pane (headless):
 --   nvim --headless --cmd "set rtp+=<plugin root>" -l tests/e2e.lua
--- Stubs vim.ui.input/select; confirm=false. Creates real agent panes in a
+-- Stubs ui.input / vim.ui.select; confirm=false. Creates real agent panes in a
 -- DEDICATED test tab (auto-closed): delegate, explicit target, resolution,
 -- x-mode columns, diagnostics payload, foreign delegate, slash-command
 -- execution, annotation staging (send-text, no submit), session resume after
@@ -12,6 +12,7 @@ package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.pa
 assert(vim.env.HERDR_ENV == "1", "must run inside a herdr pane")
 
 local herdr = require("herdr-ask.herdr")
+local uim = require("herdr-ask.ui")
 local messages = {}
 local real_notify = vim.notify
 vim.notify = function(msg, level, ...)
@@ -123,7 +124,7 @@ local function wait_idle(pane, timeout)
 end
 
 local created_pane
-vim.ui.input = function(o, cb)
+uim.input = function(o, cb)
 	if o.prompt and o.prompt:find("^Comment") then
 		cb("e2e staging comment")
 		return

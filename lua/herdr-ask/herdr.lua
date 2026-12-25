@@ -162,6 +162,18 @@ function M.split(opts, cb)
 	end)
 end
 
+-- Tab layout snapshot of the current pane's tab; cb(layout|nil). layout has
+-- area / panes (with rects) / zoomed. Quiet: the auto-direction heuristic
+-- falls back silently when the CLI is unreachable. Uses --current (same pane
+-- semantics as split); the caller matches its own rect by HERDR_PANE_ID.
+function M.layout(cb)
+	M.run({ "herdr", "pane", "layout", "--current" }, function(res)
+		cb(res.layout)
+	end, function()
+		cb(nil)
+	end, { quiet = true })
+end
+
 -- Start an agent in a pane; extra_args (after "--") go to the agent CLI
 -- (session resume / model). cb(true, nil) on ready; cb(false, error_code)
 -- otherwise. agent_not_ready keeps the name reserved for wait/prompt; it is an

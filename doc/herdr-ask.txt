@@ -580,8 +580,14 @@ require("herdr-ask.watch").saved_content(buf)    *herdr-ask.saved_content()*
 Passed to setup() / lazy `opts`. Defaults: >lua
 
     opts = {
-      kind = "opencode",     -- default kind for new agents (kind.json wins)
-      direction = "right",   -- split direction (right|down)
+      kind = "claude",       -- default kind for new agents (kind.json wins)
+      direction = "auto",    -- split direction (auto|right|down|ask)
+      auto_split = {         -- "auto" heuristic (direction = "auto")
+        min_cols = 60,       --   each resulting column keeps >= this many cols
+        min_rows = 12,       --   each resulting row keeps >= this many rows
+        aspect = 2.0,        --   width/height (char cells) above = "wide"
+        fallback = "right",  --   zoomed / query failed / too small
+      },
       ratio = nil,           -- split ratio, nil = herdr default
       cwd = "git_root",      -- git_root | file_dir | cwd
       confirm = true,        -- payload preview before submit
@@ -609,7 +615,17 @@ Passed to setup() / lazy `opts`. Defaults: >lua
 Option tags: ~
 *herdr-ask-kind*        default agent kind for launches; the |:HerdrAgent|
                     choice persists in kind.json and wins over this opt.
-*herdr-ask-direction*   split direction for new agent panes.
+*herdr-ask-direction*   split direction for new agent panes: auto | right |
+                    down | ask. "auto" (default) queries one `herdr pane
+                    layout` snapshot: right neighbor present -> down, bottom
+                    neighbor only -> right, else size thresholds (auto_split
+                    min_cols/min_rows, honoring ratio) then width/height
+                    aspect; zoomed/failed query -> auto_split.fallback. The
+                    resolved direction shows in the preview title. "ask"
+                    picks interactively. Per-launch override:
+                    ask({ direction = … }) / :HerdrAskNew [kind] direction=down.
+*herdr-ask-auto_split*  auto heuristic tuning: min_cols (60), min_rows (12),
+                    aspect (2.0), fallback (right|down).
 *herdr-ask-ratio*       split ratio (nil = herdr default).
 *herdr-ask-cwd*         launch working directory: git_root (file's repo root,
                     fallback file dir), file_dir, or cwd (nvim's cwd).

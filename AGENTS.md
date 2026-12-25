@@ -36,15 +36,15 @@ dependencies, against the `herdr` CLI. Repo: `HanpiJoker/herdr-ask.nvim`.
 
 | module | responsibility |
 |---|---|
-| `init.lua` | ask flow, `_route` (same-tab→project→status→uniqueness→picker), `_launch`, annotation `_deliver` (auto-launch when no same-tab agent), blocked/timeout recovery, name reservation, resume decision, `set_kind()` / `change_model()` / restart |
+| `init.lua` | ask flow, `_route` (same-tab→project→status→uniqueness→picker), `_launch` (direction resolved BEFORE preview: `_auto_direction` pure heuristic + `resolve_direction` auto/ask/explicit), annotation `_deliver` (auto-launch when no same-tab agent), blocked/timeout recovery, name reservation, resume decision, `set_kind()` / `change_model()` / restart |
 | `context.lua` | `capture`, `visual_span` (`getregionpos`, byte cols), `exit_visual`, `payload`, `diagnostics` (avante semantics), `shorten`, cached `git_root`/`project_match` |
-| `herdr.lua` | async `vim.system`+JSON backend (`run/agents/resolve/ready/unique_name/split/start/wait_idle/prompt/send_text/agent_get/pane_close`); `run` opts `quiet`/`raw` |
+| `herdr.lua` | async `vim.system`+JSON backend (`run/agents/resolve/ready/unique_name/split/layout/start/wait_idle/prompt/send_text/agent_get/pane_close`); `run` opts `quiet`/`raw`; `layout` = one `pane layout --current` snapshot (quiet, cb(layout|nil)) |
 | `comments.lua` | extmark-anchored annotation store, sign-rail/callout render, numbered review format, `file:line` refs |
 | `skills.lua` | per-kind command/skill discovery from the agent's own files; `/`/`@` completion |
 | `sessions.lua` | per-project session store (`sessions.json`), per-kind resume argv (`$ID`), record via `agent get` |
 | `agents.lua` | supported kinds (live from CLI help, cached, static fallback), installed filter, per-kind model argv (`$MODEL`), model store (`models.json`), default-kind store (`kind.json`) |
 | `watch.lua` | per-dir `fs_event`+stat fingerprint+debounce, `fs_poll` fallback, race-safe reload, `vim.diff` highlights, 3-way auto-merge on unsaved conflicts, live feed (icons/hunk counts), frozen per-path review baseline + `mark_reviewed`, floating hunk review + per-hunk apply/revert, help float |
-| `ui.lua` | payload preview float, `vim.ui.select` passthrough |
+| `ui.lua` | payload preview float, `vim.ui.select` passthrough, wrapping question `input` float (word-wrap + vertical growth via `nvim_win_text_height` `.all`, `<CR>` submit / `<Esc>` cancel / WinClosed cancel, cmdline-style completion auto-popup + `_omnifunc` bridge) |
 | `health.lua` | `:checkhealth` env/CLI/version/config probes |
 
 `plugin/herdr-ask.lua` registers commands (gated on `HERDR_ENV` + nvim 0.11);
@@ -80,6 +80,16 @@ watch commands are registered by `watch.setup`.
 - `pane move --split` only re-tiles when changing split groups (same-group move
   is a no-op); flip axis via a `--new-tab` roundtrip (pane id preserved).
 - Names match `[a-z][a-z0-9_-]{0,31}`, unique among live agents.
+- `pane layout --current` → `result.layout` `{ area, panes[{pane_id, rect}],
+  zoomed }`. Split keeps `--current` (focus-following; e2e's dedicated test tab
+  relies on it). The auto-direction resolver matches its OWN rect by
+  `HERDR_PANE_ID` — at ask time nvim's pane is necessarily the focused one;
+  no match / zoomed / query failure → `auto_split.fallback`. `edges` booleans
+  mean "touches the tab edge" (right neighbor ⇔ `edges.right == false`).
+- `nvim_win_text_height` returns `{ all, fill, end_row, end_vcol }` — the
+  total-screen-lines key is `all` (NOT `height`).
+- `nvim_buf_get_keymap` normalizes `<C-c>` to `<C-C>`; tests must compare
+  case-insensitively.
 
 ## Design semantics to preserve
 
@@ -137,6 +147,8 @@ From the repo root (headless; `nvim -l` skips user config):
 
 ```sh
 nvim -l tests/run.lua          # logic + routing/annotation/resume/set_kind/model wiring
+nvim -l tests/ui.lua           # wrapping input float (growth/submit/cancel/completion)
+nvim -l tests/split.lua        # auto split-direction heuristic + _launch wiring
 nvim -l tests/diagnostics.lua  # avante-semantics diagnostics
 nvim -l tests/skills.lua       # per-kind command/skill discovery
 nvim -l tests/comments.lua     # annotation store/extmarks/format

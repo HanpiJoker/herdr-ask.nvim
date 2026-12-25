@@ -17,8 +17,16 @@ local agents = require("herdr-ask.agents")
 local M = {}
 
 local defaults = {
-	kind = "opencode", -- default kind for new agents (:HerdrAgent persists an override; [kind] args win)
-	direction = "right", -- split direction for new agent panes
+	kind = "claude", -- default kind for new agents (:HerdrAgent persists an override; [kind] args win)
+	direction = "auto", -- split direction for new agent panes: auto | right | down | ask
+	-- auto heuristic (direction="auto"): one `pane layout` snapshot, then
+	-- neighbor occupation first, size thresholds, then width/height aspect.
+	auto_split = {
+		min_cols = 60, -- each resulting column must keep at least this many cols
+		min_rows = 12, -- each resulting row must keep at least this many rows
+		aspect = 2.0, -- width/height (char cells) above this reads as "wide"
+		fallback = "right", -- when the layout query fails / zoomed / too small
+	},
 	ratio = nil, -- split ratio (nil = herdr default)
 	cwd = "git_root", -- git_root | file_dir | cwd
 	confirm = true, -- preview the payload before submitting
@@ -92,7 +100,7 @@ function M.ask(opts)
 	end
 	-- Completion offers the agent's OWN slash commands and skills (read from
 	-- its files; no templates of ours): /name commands, @skill-id for opencode.
-	vim.ui.input({
+	ui.input({
 		prompt = "Ask agent (empty = context only): ",
 		default = opts.question,
 		completion = skills.complete(cfg().kind, ctx.path),
@@ -289,7 +297,7 @@ function M._confirm_send(opts, ctx, msg, agent)
 		if choice == "submit" then
 			send()
 		elseif choice == "edit" then
-			vim.ui.input({ prompt = "Ask agent: ", default = msg }, function(m2)
+			ui.input({ prompt = "Ask agent: ", default = msg }, function(m2)
 				if m2 == nil then
 					return
 				end
@@ -331,8 +339,70 @@ local function extra_argv(kind, resume, model)
 	return #extra > 0 and extra or nil
 end
 
+-- Pure auto-split heuristic (unit-testable without herdr). rect = calling
+-- pane, area = tab area. Neighbor occupation wins (never squeeze nvim into a
+-- sliver when the other axis has room), then size thresholds, then aspect.
+-- ratio: herdr split ratio; the SMALLER side must stay above the thresholds.
+function M._auto_direction(rect, area, a, ratio)
+	local has_right = rect.x + rect.width < area.x + area.width
+	local has_down = rect.y + rect.height < area.y + area.height
+	local frac = ratio and math.min(ratio, 1 - ratio) or 0.5
+	local can_right = rect.width * frac >= a.min_cols
+	local can_down = rect.height * frac >= a.min_rows
+	if has_right and can_down then
+		return "down", "right neighbor"
+	end
+	if has_down and not has_right and can_right then
+		return "right", "bottom neighbor"
+	end
+	if can_right and (not can_down or rect.width >= a.aspect * rect.height) then
+		return "right", "wide"
+	end
+	if can_down then
+		return "down", "tall"
+	end
+	if can_right then
+		return "right", "fits right"
+	end
+	return a.fallback, "fallback"
+end
+
+-- Resolve the split direction BEFORE the preview so the title shows the
+-- actual direction. "auto": one pane-layout snapshot, own rect matched by
+-- HERDR_PANE_ID (at ask time nvim's pane is the focused one); no match /
+-- zoomed / query failure -> fallback. "ask": interactive picker. Explicit
+-- right/down pass through. cb(direction, reason); cancel calls nothing.
+local function resolve_direction(c, cb)
+	if c.direction == "ask" then
+		ui.select({ "down", "right" }, { prompt = "Split direction for the new agent pane:" }, function(choice)
+			if choice then
+				cb(choice, "ask")
+			end
+		end)
+		return
+	end
+	if c.direction ~= "auto" then
+		cb(c.direction, "")
+		return
+	end
+	herdr.layout(function(lay)
+		local a = c.auto_split
+		local me = lay and vim.iter(lay.panes or {}):find(function(p)
+			return p.pane_id == vim.env.HERDR_PANE_ID
+		end)
+		if not lay or lay.zoomed or not me or not me.rect then
+			cb(a.fallback, "fallback")
+			return
+		end
+		cb(M._auto_direction(me.rect, lay.area, a, c.ratio))
+	end)
+end
+
 function M._launch(opts, ctx, msg)
 	local c = cfg()
+	if opts.direction then
+		c = vim.tbl_extend("force", c, { direction = opts.direction })
+	end
 	local kind = opts.kind or agents.get_default_kind(c.kind)
 	local git = ctx.git or context.git_info(ctx.path)
 	ctx.git = git -- session record/lookup must use the same project key
@@ -352,13 +422,13 @@ function M._launch(opts, ctx, msg)
 	-- The kind's configured model applies to every launch, fresh or resumed.
 	local model = agents.get_model(kind, c.models)
 	local extra = extra_argv(kind, resume, model)
-	local function do_launch()
+	local function do_launch(direction)
 		if resume then
 			notify(("starting %s agent in %s (resuming %s) …"):format(kind, cwd, entry.session_id))
 		else
 			notify(("starting %s agent in %s …"):format(kind, cwd))
 		end
-		herdr.split({ direction = c.direction, ratio = c.ratio, cwd = cwd }, function(pane_id)
+		herdr.split({ direction = direction, ratio = c.ratio, cwd = cwd }, function(pane_id)
 			if not pane_id then
 				return -- split already reported the error
 			end
@@ -396,28 +466,31 @@ function M._launch(opts, ctx, msg)
 			end)
 		end)
 	end
-	if not c.confirm then
-		do_launch()
-		return
-	end
-	local title = ("new %s agent · split %s · %s%s%s"):format(
-		kind,
-		c.direction,
-		vim.fn.fnamemodify(cwd, ":~"),
-		resume and " · resume" or "",
-		model and (" · model " .. model) or ""
-	)
-	ui.preview(title, vim.split(payload, "\n"), function(choice)
-		if choice == "submit" then
-			do_launch()
-		elseif choice == "edit" then
-			vim.ui.input({ prompt = "Ask agent: ", default = msg }, function(m2)
-				if m2 == nil then
-					return
-				end
-				M._launch(opts, ctx, m2)
-			end)
+	resolve_direction(c, function(direction, why)
+		if not c.confirm then
+			do_launch(direction)
+			return
 		end
+		local title = ("new %s agent · split %s%s · %s%s%s"):format(
+			kind,
+			direction,
+			why ~= "" and (" (" .. why .. ")") or "",
+			vim.fn.fnamemodify(cwd, ":~"),
+			resume and " · resume" or "",
+			model and (" · model " .. model) or ""
+		)
+		ui.preview(title, vim.split(payload, "\n"), function(choice)
+			if choice == "submit" then
+				do_launch(direction)
+			elseif choice == "edit" then
+				ui.input({ prompt = "Ask agent: ", default = msg }, function(m2)
+					if m2 == nil then
+						return
+					end
+					M._launch(opts, ctx, m2)
+				end)
+			end
+		end)
 	end)
 end
 
@@ -566,7 +639,7 @@ function M.change_model(kind, model)
 			with_model(model)
 			return
 		end
-		vim.ui.input({
+		ui.input({
 			prompt = ("Model for %s (empty = clear): "):format(k),
 			default = agents.get_model(k, cfg().models),
 		}, with_model)
@@ -674,7 +747,7 @@ end
 
 local function comment_span(span)
 	local bufnr = vim.api.nvim_get_current_buf()
-	vim.ui.input({ prompt = "Comment: " }, function(text)
+	ui.input({ prompt = "Comment: " }, function(text)
 		if text and text ~= "" then
 			local id = comments.add(bufnr, span, text)
 			comments.decorate(id)
@@ -704,7 +777,7 @@ function M.comment_selection()
 end
 
 function M.edit_comment(c, on_done)
-	vim.ui.input({ prompt = "Edit comment: ", default = c.text }, function(t)
+	ui.input({ prompt = "Edit comment: ", default = c.text }, function(t)
 		if t and t ~= "" and t ~= c.text then
 			comments.undecorate(c.id)
 			comments.edit(c.id, t)

@@ -156,7 +156,7 @@ function M.check()
 		on_busy = { "ask", "new", "queue" },
 		on_foreign = { "new", "ask" },
 		cwd = { "git_root", "file_dir", "cwd" },
-		direction = { "right", "down" },
+		direction = { "right", "down", "auto", "ask" },
 	}
 	local bad = {}
 	for key, allowed in pairs(enums) do
@@ -164,10 +164,18 @@ function M.check()
 			bad[#bad + 1] = ("%s=%s (expected %s)"):format(key, tostring(config[key]), table.concat(allowed, "|"))
 		end
 	end
+	if config.direction == "auto" then
+		local a = config.auto_split
+		if type(a) ~= "table" or type(a.min_cols) ~= "number" or type(a.min_rows) ~= "number"
+			or type(a.aspect) ~= "number" or not vim.tbl_contains({ "right", "down" }, a.fallback) then
+			bad[#bad + 1] = "auto_split (expected { min_cols, min_rows, aspect, fallback=right|down })"
+		end
+	end
 	if #bad == 0 then
 		vim.health.ok(
-			("kind=%s confirm=%s on_busy=%s on_foreign=%s cwd=%s watch.enabled=%s"):format(
+			("kind=%s direction=%s confirm=%s on_busy=%s on_foreign=%s cwd=%s watch.enabled=%s"):format(
 				config.kind,
+				config.direction,
 				tostring(config.confirm),
 				config.on_busy,
 				config.on_foreign,
