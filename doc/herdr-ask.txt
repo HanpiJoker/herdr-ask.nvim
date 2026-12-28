@@ -77,7 +77,7 @@ outside herdr): >lua
       cmd = {
         "HerdrAsk", "HerdrAskNew", "HerdrChanges", "HerdrDiff",
         "HerdrComment", "HerdrComments", "HerdrSend", "HerdrSubmit", "HerdrRef",
-        "HerdrAgent", "HerdrModel",
+        "HerdrAgent", "HerdrModel", "HerdrHistory",
       },
       keys = {
         { "<leader>aa", function() require("herdr-ask").ask() end, mode = "n" },
@@ -94,6 +94,7 @@ outside herdr): >lua
         { "<leader>ai", function() require("herdr-ask").ref_selection() end, mode = "x" },
         { "<leader>aA", "<cmd>HerdrAgent<cr>", mode = "n" },
         { "<leader>am", "<cmd>HerdrModel<cr>", mode = "n" },
+        { "<leader>ah", "<cmd>HerdrHistory<cr>", mode = "n" },
       },
       opts = { kind = "opencode" },
     }
@@ -137,6 +138,17 @@ ASKING~
 - Command args prefill the question:  `:HerdrAsk why is this nil?`
 - The question prompt accepts empty input: the payload is then context only.
 - An unnamed buffer is refused (agents need a real file path).
+
+PROMPT HISTORY                                          *herdr-ask-history*
+Every submitted question is recorded BEFORE routing (newest first, deduped,
+capped at 100, stdpath("data")/herdr-ask/history.json) — a failed launch or
+send never costs the typed text.
+- <Up>/<Down> in the ask input cycle past prompts (Up = older). Cycling back
+  past the newest entry restores the draft you were typing. While the
+  completion popup is visible the keys keep their menu-navigation meaning.
+- |:HerdrHistory| (<leader>ah) lists past prompts (time · kind · first line);
+  picking one re-asks it through the normal ask input, prefilled and editable
+  — routing re-resolves against the CURRENT buffer and agent state.
 
 COMMAND / SKILL COMPLETION                              *herdr-ask-completion*
 The question input (and |:HerdrAsk| command-line args) completes the target
@@ -479,6 +491,10 @@ see herdr-gitview.
                 pick kind, then type model (empty clears). Offers to restart
                 a live idle same-tab agent of the kind with session resume;
                 busy/blocked agents are never interrupted.
+:HerdrHistory                                                   *:HerdrHistory*
+                Pick a past ask prompt (|herdr-ask-history|) and re-ask it:
+                the choice prefills the normal ask input (editable; Enter
+                sends). Empty history notifies and does nothing.
 :HerdrComment                                                   *:HerdrComment*
                 Annotate the current line; with a range (:10,20HerdrComment)
                 those lines. Prompts for the comment text.

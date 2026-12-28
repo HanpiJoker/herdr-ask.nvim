@@ -108,6 +108,40 @@ do
 	keymap_cb(buf, "<C-c>")()
 end
 
+-- history cycling: Up = older, Down = newer, draft restored past newest
+do
+	local hist = { "newest", "older\nline2", "oldest" }
+	local win, buf = ui.input({ prompt = "Ask: ", history = hist }, function() end)
+	vim.api.nvim_set_current_win(win)
+	vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "my draft" })
+	local up, down = keymap_cb(buf, "<Up>"), keymap_cb(buf, "<Down>")
+	check("input: history <Up>/<Down> mapped", up ~= nil and down ~= nil)
+	local function lines()
+		return vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+	end
+	up()
+	check("input: Up recalls newest", lines()[1] == "newest", vim.inspect(lines()))
+	up()
+	check("input: Up again multiline entry", vim.deep_equal(lines(), { "older", "line2" }), vim.inspect(lines()))
+	down()
+	check("input: Down back to newest", lines()[1] == "newest", vim.inspect(lines()))
+	down()
+	check("input: Down past newest restores draft", vim.deep_equal(lines(), { "my draft" }), vim.inspect(lines()))
+	up()
+	up()
+	up()
+	up()
+	check("input: Up clamps at oldest", lines()[1] == "oldest", vim.inspect(lines()))
+	keymap_cb(buf, "<C-c>")()
+end
+
+-- no history opts: <Up>/<Down> keep their default meaning (no mapping)
+do
+	local _, buf = ui.input({ prompt = "Ask: " }, function() end)
+	check("input: no history no Up map", keymap_cb(buf, "<Up>") == nil)
+	keymap_cb(buf, "<C-c>")()
+end
+
 if failures > 0 then
 	print(("ui: %d FAILURES"):format(failures))
 	vim.cmd("cq")

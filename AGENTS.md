@@ -42,9 +42,10 @@ dependencies, against the `herdr` CLI. Repo: `HanpiJoker/herdr-ask.nvim`.
 | `comments.lua` | extmark-anchored annotation store, sign-rail/callout render, numbered review format, `file:line` refs |
 | `skills.lua` | per-kind command/skill discovery from the agent's own files; `/`/`@` completion |
 | `sessions.lua` | per-project session store (`sessions.json`), per-kind resume argv (`$ID`), record via `agent get` |
+| `history.lua` | prompt history store (`history.json`): newest-first, dedupe-to-front, cap 100, recorded at submit BEFORE routing; `texts()` feeds the input's `<Up>`/`<Down>` cycling |
 | `agents.lua` | supported kinds (live from CLI help, cached, static fallback), installed filter, per-kind model argv (`$MODEL`), model store (`models.json`), default-kind store (`kind.json`) |
 | `watch.lua` | per-dir `fs_event`+stat fingerprint+debounce, `fs_poll` fallback, race-safe reload, `vim.diff` highlights, 3-way auto-merge on unsaved conflicts, live feed (icons/hunk counts), frozen per-path review baseline + `mark_reviewed`, floating hunk review + per-hunk apply/revert, help float |
-| `ui.lua` | payload preview float, `vim.ui.select` passthrough, wrapping question `input` float (word-wrap + vertical growth via `nvim_win_text_height` `.all`, `<CR>` submit / `<Esc>` cancel / WinClosed cancel, cmdline-style completion auto-popup + `_omnifunc` bridge) |
+| `ui.lua` | payload preview float, `vim.ui.select` passthrough, wrapping question `input` float (word-wrap + vertical growth via `nvim_win_text_height` `.all`, `<CR>` submit / `<Esc>` cancel / WinClosed cancel — all leave insert mode via `stopinsert` so it cannot leak into the caller buffer, cmdline-style completion auto-popup + `_omnifunc` bridge, `opts.history` `<Up>`/`<Down>` cycling with draft restore, pumvisible passthrough) |
 | `health.lua` | `:checkhealth` env/CLI/version/config probes |
 
 `plugin/herdr-ask.lua` registers commands (gated on `HERDR_ENV` + nvim 0.11);
@@ -90,8 +91,19 @@ watch commands are registered by `watch.setup`.
   total-screen-lines key is `all` (NOT `height`).
 - `nvim_buf_get_keymap` normalizes `<C-c>` to `<C-C>`; tests must compare
   case-insensitively.
+- herdr prints error JSON to **STDERR** (stdout stays empty on failure;
+  verified with `agent get no-such-agent`). `run` must decode stderr when
+  stdout is empty, else every error code collapses to "" (opaque "error",
+  and the expected `agent_not_ready` wait-flow breaks).
 
 ## Design semantics to preserve
+
+- **Prompt history**: recorded at submit time BEFORE routing (a failed
+  launch/send keeps the question); empty/context-only submits not recorded;
+  identical text moves to the front; `M.history()` re-asks via a prefilled
+  ask input so routing re-resolves against the current buffer/agents;
+  `<Up>`/`<Down>` cycling restores the draft past the newest entry and yields
+  to the completion popup while it is visible.
 
 - **Resume**: record only AFTER a successful prompt; same-kind only; `opts.new`
   launches fresh but still records; unsupported kinds fresh; `resume=false`

@@ -12,6 +12,7 @@ local ui = require("herdr-ask.ui")
 local comments = require("herdr-ask.comments")
 local skills = require("herdr-ask.skills")
 local sessions = require("herdr-ask.sessions")
+local history = require("herdr-ask.history")
 local agents = require("herdr-ask.agents")
 
 local M = {}
@@ -70,6 +71,20 @@ local function notify(msg, level)
 	vim.notify("herdr-ask: " .. msg, level or vim.log.levels.INFO)
 end
 
+-- Launch-failure notification: include the CLI's error detail when present
+-- (an empty code alone reads as opaque "error"); the pane stays open so the
+-- full output can be inspected, and the prompt is kept in history.
+local function launch_failed(code, detail, pane_id)
+	notify(
+		("agent start failed (%s%s); pane %s left open for inspection"):format(
+			code ~= "" and code or "error",
+			detail and detail ~= "" and (": " .. detail) or "",
+			pane_id
+		),
+		vim.log.levels.ERROR
+	)
+end
+
 -- ask(opts):
 --   opts.visual  capture the last visual selection (x-mode mappings)
 --   opts.range   {l1, l2} command range
@@ -104,11 +119,41 @@ function M.ask(opts)
 		prompt = "Ask agent (empty = context only): ",
 		default = opts.question,
 		completion = skills.complete(cfg().kind, ctx.path),
+		history = history.texts(),
 	}, function(msg)
 		if msg == nil then
 			return -- cancelled
 		end
+		-- Record BEFORE routing: a failed launch/send must not cost the
+		-- typed question (:HerdrHistory / <Up> re-asks it).
+		history.add(msg, cfg().kind)
 		M._route(opts, ctx, msg)
+	end)
+end
+
+-- Prompt history picker: re-ask a past question. The choice prefills the
+-- normal ask input (editable; Enter sends), so routing re-resolves against
+-- the CURRENT buffer and agent state — a retry after a failed launch.
+function M.history()
+	local entries = history.list()
+	if #entries == 0 then
+		notify("no prompt history yet")
+		return
+	end
+	ui.select(entries, {
+		prompt = "Prompt history (newest first): ",
+		format_item = function(e)
+			local first = vim.split(e.text, "\n")[1]
+			if vim.fn.strchars(first) > 60 then
+				first = vim.fn.strcharpart(first, 0, 57) .. "…"
+			end
+			local multiline = e.text:find("\n") and " ⏎" or ""
+			return ("%s · %s · %s%s"):format(os.date("%m-%d %H:%M", e.ts), e.kind or "?", first, multiline)
+		end,
+	}, function(choice)
+		if choice then
+			M.ask({ question = choice.text })
+		end
 	end)
 end
 
@@ -443,7 +488,7 @@ function M._launch(opts, ctx, msg)
 				-- knows it (start success / failure resolves the reservation).
 				local name = herdr.unique_name(list, "ask", pending_names)
 				pending_names[name] = true
-				herdr.start(name, kind, pane_id, function(ok, code)
+				herdr.start(name, kind, pane_id, function(ok, code, detail)
 					if ok then
 						pending_names[name] = nil
 						M._submit_new(name, kind, pane_id, payload, loc, ctx)
@@ -454,13 +499,7 @@ function M._launch(opts, ctx, msg)
 						wait_and_submit(name, kind, pane_id, payload, loc, c.wait_timeout, ctx)
 					else
 						pending_names[name] = nil
-						notify(
-							("agent start failed (%s); pane %s left open for inspection"):format(
-								code ~= "" and code or "error",
-								pane_id
-							),
-							vim.log.levels.ERROR
-						)
+						launch_failed(code, detail, pane_id)
 					end
 				end, extra)
 			end)
@@ -530,7 +569,7 @@ local function spawn_agent(kind, cwd, extra, on_ready)
 			end
 			local name = herdr.unique_name(list, "ask", pending_names)
 			pending_names[name] = true
-			herdr.start(name, kind, pane_id, function(ok, code)
+			herdr.start(name, kind, pane_id, function(ok, code, detail)
 				if ok then
 					pending_names[name] = nil
 					on_ready(true, name, pane_id)
@@ -543,13 +582,7 @@ local function spawn_agent(kind, cwd, extra, on_ready)
 					end)
 				else
 					pending_names[name] = nil
-					notify(
-						("agent start failed (%s); pane %s left open for inspection"):format(
-							code ~= "" and code or "error",
-							pane_id
-						),
-						vim.log.levels.ERROR
-					)
+					launch_failed(code, detail, pane_id)
 					on_ready(false)
 				end
 			end, extra)

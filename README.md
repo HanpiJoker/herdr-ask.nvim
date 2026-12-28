@@ -36,6 +36,11 @@ from Neovim, into real herdr panes.
   project; a later ask with no live agent resumes that session instead of
   starting cold (opencode/claude/codex; per-kind argv overridable).
   `:HerdrAskNew` always starts fresh.
+- **Prompt history**: every submitted question is recorded BEFORE routing
+  (newest first, deduped, capped at 100, `history.json`) — a failed launch or
+  send never costs the typed text. `<Up>`/`<Down>` in the ask input cycle past
+  prompts (cycling back past the newest restores your draft);
+  `:HerdrHistory` (`<leader>ah`) picks one and re-asks it prefilled/editable.
 - **Default kind & models**: `:HerdrAgent` (`<leader>aA`) switches the DEFAULT
   agent kind that new asks launch — a picker of kinds the running herdr server
   supports AND you have installed locally, showing the current default; it
@@ -91,7 +96,7 @@ local inside_herdr = vim.env.HERDR_ENV == "1"
   cmd = {
     "HerdrAsk", "HerdrAskNew", "HerdrChanges", "HerdrDiff",
     "HerdrComment", "HerdrComments", "HerdrSend", "HerdrSubmit", "HerdrRef",
-    "HerdrAgent", "HerdrModel",
+    "HerdrAgent", "HerdrModel", "HerdrHistory",
   },
   keys = {
     { "<leader>aa", function() require("herdr-ask").ask() end, mode = "n" },
@@ -110,6 +115,7 @@ local inside_herdr = vim.env.HERDR_ENV == "1"
     -- switch default ask kind / per-kind model config
     { "<leader>aA", "<cmd>HerdrAgent<cr>", mode = "n" },
     { "<leader>am", "<cmd>HerdrModel<cr>", mode = "n" },
+    { "<leader>ah", "<cmd>HerdrHistory<cr>", mode = "n" },
   },
   opts = { kind = "opencode" },
 }
@@ -161,6 +167,7 @@ No agent in this project? One is launched automatically in the file's git root
 | prefill / slash command | `:HerdrAsk why is this nil?` or `:HerdrAsk /review` — args prefill the question; `/` and `@` complete the agent's own commands/skills |
 | always a new agent | `<leader>an` or `:HerdrAskNew [kind]` (any herdr-supported kind installed locally) |
 | explicit pane | `:lua require("herdr-ask").ask({ target = "w1:p3" })` |
+| re-ask a past prompt | `<Up>`/`<Down>` in the ask input, or `<leader>ah` / `:HerdrHistory` (picker → prefilled input) |
 
 Resolution order: **same tab only** → project (same git root / file inside
 agent cwd) → ready-only (idle/done; blocked never auto-picked) → lone agent →

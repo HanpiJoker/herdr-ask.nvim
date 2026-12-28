@@ -35,6 +35,10 @@
 - **会话续接**：一次成功提问后，按项目记录 agent 的 session id；之后的
   提问若没有存活 agent，则恢复该会话而非从零开始（opencode/claude/codex；
   各 kind 的启动参数可覆盖）。`:HerdrAskNew` 永远全新启动。
+- **提问历史**：每次提交的问题在路由**之前**记录（最新在前、去重、上限
+  100 条，`history.json`）—— 启动/发送失败不会丢掉输入的问题。提问输入框
+  里 `<Up>`/`<Down>` 翻阅历史（翻回最新之后恢复当前草稿）；
+  `:HerdrHistory`（`<leader>ah`）选择一条并以预填可编辑的输入重新提问。
 - **默认 kind 与模型**：`:HerdrAgent`（`<leader>aA`）切换新提问使用的
   **默认** agent kind —— 选择器列出当前 herdr 服务器支持**且**你本地已
   安装的 kind，显示当前默认；**不启动任何 agent**。选择持久化到
@@ -84,7 +88,7 @@ local inside_herdr = vim.env.HERDR_ENV == "1"
   cmd = {
     "HerdrAsk", "HerdrAskNew", "HerdrChanges", "HerdrDiff",
     "HerdrComment", "HerdrComments", "HerdrSend", "HerdrSubmit", "HerdrRef",
-    "HerdrAgent", "HerdrModel",
+    "HerdrAgent", "HerdrModel", "HerdrHistory",
   },
   keys = {
     { "<leader>aa", function() require("herdr-ask").ask() end, mode = "n" },
@@ -103,6 +107,7 @@ local inside_herdr = vim.env.HERDR_ENV == "1"
     -- 切换默认提问 kind / 各 kind 的 model 配置
     { "<leader>aA", "<cmd>HerdrAgent<cr>", mode = "n" },
     { "<leader>am", "<cmd>HerdrModel<cr>", mode = "n" },
+    { "<leader>ah", "<cmd>HerdrHistory<cr>", mode = "n" },
   },
   opts = { kind = "opencode" },
 }
@@ -152,6 +157,7 @@ tag；否则运行一次 `:helptags ALL`）。可直接跳转 `:help :HerdrAsk`�
 | 预填 / slash 命令 | `:HerdrAsk why is this nil?` 或 `:HerdrAsk /review` —— 参数预填问题；`/` 和 `@` 补全 agent 自己的命令/skill |
 | 总是新 agent | `<leader>an` 或 `:HerdrAskNew [kind]`（任意 herdr 支持且本地已安装的 kind） |
 | 指定窗格 | `:lua require("herdr-ask").ask({ target = "w1:p3" })` |
+| 重发历史提问 | 提问输入框里 `<Up>`/`<Down>`，或 `<leader>ah` / `:HerdrHistory`（选择器 → 预填输入框） |
 
 解析顺序：**仅同 tab** → 项目匹配（同 git root / 文件在 agent cwd 内）→
 仅就绪（idle/done；blocked 永不自动选中）→ 唯一 agent → 选择器（忙碌 ⏳、

@@ -103,6 +103,13 @@ function M.input(opts, on_choice)
 			return
 		end
 		closed = true
+		-- Submit/cancel runs from insert-mode mappings: leaving insert mode
+		-- here stops it leaking into the caller's buffer after the float
+		-- closes (E21 on the next keystroke in a nomodifiable buffer, stray
+		-- edits in a normal one).
+		if vim.api.nvim_get_mode().mode:match("^[is]") then
+			vim.cmd.stopinsert()
+		end
 		if vim.api.nvim_win_is_valid(win) then
 			vim.api.nvim_win_close(win, true)
 		end
@@ -115,6 +122,45 @@ function M.input(opts, on_choice)
 	for _, k in ipairs({ "<Esc>", "<C-c>" }) do
 		vim.keymap.set("i", k, function()
 			done(nil)
+		end, { buffer = buf })
+	end
+	-- <Up>/<Down> cycle opts.history (newest first, shell-style: Up = older).
+	-- The in-progress draft is saved on the first Up and restored when Down
+	-- cycles back past the newest entry. While the completion popup is
+	-- visible the keys keep their menu-navigation meaning.
+	if opts.history and #opts.history > 0 then
+		local idx, draft = 0, nil
+		local function set_lines(lines)
+			vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+			local last = vim.api.nvim_buf_get_lines(buf, -2, -1, false)[1] or ""
+			vim.api.nvim_win_set_cursor(win, { vim.api.nvim_buf_line_count(buf), #last })
+			resize()
+		end
+		local function cycle(step)
+			if vim.fn.pumvisible() == 1 then
+				local key = step > 0 and "<Up>" or "<Down>"
+				vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(key, true, false, true), "n", false)
+				return
+			end
+			if idx == 0 then
+				draft = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+			end
+			local next_idx = math.max(0, math.min(idx + step, #opts.history))
+			if next_idx == idx then
+				return
+			end
+			idx = next_idx
+			if idx == 0 then
+				set_lines(draft or { "" })
+			else
+				set_lines(vim.split(opts.history[idx], "\n"))
+			end
+		end
+		vim.keymap.set("i", "<Up>", function()
+			cycle(1)
+		end, { buffer = buf })
+		vim.keymap.set("i", "<Down>", function()
+			cycle(-1)
 		end, { buffer = buf })
 	end
 	-- :q / external close must cancel, not leave the callback hanging

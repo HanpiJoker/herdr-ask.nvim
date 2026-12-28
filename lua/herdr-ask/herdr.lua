@@ -38,6 +38,15 @@ function M.run(argv, on_ok, on_err, opts)
 					decoded = d
 				end
 			end
+			-- herdr prints error JSON to STDERR (stdout stays empty on
+			-- failure); without this every error code collapsed to "" and
+			-- callers saw an opaque "error" (incl. the expected not_ready).
+			if not decoded and r.stderr and r.stderr ~= "" then
+				local ok, d = pcall(vim.json.decode, r.stderr)
+				if ok and type(d) == "table" then
+					decoded = d
+				end
+			end
 			if r.code ~= 0 then
 				if not quiet then
 					fail(name, r, decoded)
@@ -175,9 +184,10 @@ function M.layout(cb)
 end
 
 -- Start an agent in a pane; extra_args (after "--") go to the agent CLI
--- (session resume / model). cb(true, nil) on ready; cb(false, error_code)
--- otherwise. agent_not_ready keeps the name reserved for wait/prompt; it is an
--- expected flow step, so the default error notification is suppressed.
+-- (session resume / model). cb(true, nil) on ready; cb(false, error_code,
+-- error_detail) otherwise. agent_not_ready keeps the name reserved for
+-- wait/prompt; it is an expected flow step, so the default error notification
+-- is suppressed.
 -- NOTE: herdr shell-encodes extra_args, so payloads with code fences/newlines
 -- are rejected (invalid_agent_argument) — never pass a question payload here;
 -- deliver it via agent prompt / pane send-text after the agent is ready.
@@ -189,8 +199,10 @@ function M.start(name, kind, pane_id, cb, extra_args)
 	end
 	M.run(argv, function()
 		cb(true, nil)
-	end, function(_, decoded)
-		cb(false, decoded and decoded.error and decoded.error.code or "")
+	end, function(r, decoded)
+		local err = decoded and decoded.error
+		local detail = err and (err.message or err.code) or vim.trim(r.stderr or "")
+		cb(false, err and err.code or "", detail ~= "" and detail or nil)
 	end, { quiet = true })
 end
 

@@ -94,6 +94,10 @@ end, {
 	desc = "Set the default agent kind for new asks (picker; no launch)",
 })
 
+vim.api.nvim_create_user_command("HerdrHistory", function()
+	require("herdr-ask").history()
+end, { desc = "Pick a past ask prompt and re-ask it (prefilled, editable)" })
+
 vim.api.nvim_create_user_command("HerdrModel", function(o)
 	local args = vim.split(o.args, "%s+", { trimempty = true })
 	require("herdr-ask").change_model(args[1], args[2])

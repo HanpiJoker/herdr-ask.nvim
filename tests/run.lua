@@ -912,6 +912,84 @@ do
 	vim.system = saved_system
 end
 
+-- prompt history: recorded at submit BEFORE routing (a failed launch keeps
+-- the question); empty context-only submits are not recorded; the picker
+-- re-asks via a prefilled ask input.
+do
+	local ask = require("herdr-ask")
+	local uim = require("herdr-ask.ui")
+	local hist = require("herdr-ask.history")
+	local saved = { route = ask._route, input = uim.input, select = uim.select, env = vim.env.HERDR_ENV }
+	vim.env.HERDR_ENV = "1"
+	local b = vim.api.nvim_create_buf(true, true)
+	vim.api.nvim_set_current_buf(b)
+	vim.api.nvim_buf_set_name(b, "/tmp/herdr-ask-history.lua")
+	vim.api.nvim_buf_set_lines(b, 0, -1, false, { "one", "two" })
+	local routed, input_opts = {}, nil
+	ask._route = function(_, _, msg)
+		routed[#routed + 1] = msg
+	end
+	uim.input = function(opts, cb)
+		input_opts = opts
+		cb("why does this fail?")
+	end
+	ask.ask({})
+	check(
+		"history: recorded on submit",
+		hist.list()[1] and hist.list()[1].text == "why does this fail?",
+		vim.inspect(hist.list())
+	)
+	check("history: routing still happens", routed[1] == "why does this fail?")
+	check("history: offered to input as a list", type(input_opts.history) == "table", vim.inspect(input_opts.history))
+	local before_empty = #hist.list()
+	uim.input = function(_, cb)
+		cb("")
+	end
+	ask.ask({})
+	check("history: empty submit not recorded", #hist.list() == before_empty, #hist.list())
+	local picked
+	uim.select = function(items, _, cb)
+		cb(items[1])
+	end
+	uim.input = function(opts, cb)
+		picked = opts.default
+		cb(nil)
+	end
+	ask.history()
+	check("history: picker re-ask prefills", picked == "why does this fail?", tostring(picked))
+	ask._route, uim.input, uim.select, vim.env.HERDR_ENV = saved.route, saved.input, saved.select, saved.env
+	vim.api.nvim_buf_delete(b, { force = true })
+end
+
+-- start failure detail: both JSON error.message and raw non-JSON stderr
+-- reach the callback (opaque "error" notifications become diagnosable)
+do
+	local saved_system = vim.system
+	vim.system = function(_, _, cb)
+		cb({ code = 1, stdout = "", stderr = "boom: agent CLI missing" })
+	end
+	local code, detail
+	herdr.start("x", "opencode", "p1", function(_, c, d)
+		code, detail = c, d
+	end)
+	vim.wait(500, function()
+		return code ~= nil
+	end, 20)
+	check("start: raw stderr detail surfaced", code == "" and detail == "boom: agent CLI missing", vim.inspect({ code, detail }))
+	vim.system = function(_, _, cb)
+		cb({ code = 1, stdout = "", stderr = '{"error":{"code":"bad_kind","message":"unknown kind"}}' })
+	end
+	code, detail = nil, nil
+	herdr.start("x", "nope", "p1", function(_, c, d)
+		code, detail = c, d
+	end)
+	vim.wait(500, function()
+		return code ~= nil
+	end, 20)
+	check("start: JSON error detail surfaced", code == "bad_kind" and detail == "unknown kind", vim.inspect({ code, detail }))
+	vim.system = saved_system
+end
+
 print(failures == 0 and "ALL PASS" or (failures .. " FAILURES"))
 if failures > 0 then
 	vim.cmd("cquit 1")
